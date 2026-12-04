@@ -34,6 +34,10 @@ object DesignSerializer {
             root.put("endX", it.x.toDouble())
             root.put("endY", it.y.toDouble())
         }
+        doc.leadInJumpOffsetMm?.let {
+            root.put("leadJumpX", it.x.toDouble())
+            root.put("leadJumpY", it.y.toDouble())
+        }
         root.put("updatedAt", doc.updatedAt)
 
         val paletteArr = JSONArray()
@@ -60,6 +64,7 @@ object DesignSerializer {
             jo.put("visible", obj.visible)
             jo.put("locked", obj.locked)
             jo.put("groupId", obj.groupId ?: "")
+            jo.put("trimBeforeEntry", obj.trimBeforeEntry)
             obj.entryPoint?.let {
                 jo.put("entryX", it.x.toDouble())
                 jo.put("entryY", it.y.toDouble())
@@ -82,6 +87,8 @@ object DesignSerializer {
                 put("satinAutoSplit", obj.params.satinAutoSplit)
                 put("satinMaxWidthMm", obj.params.satinMaxWidthMm.toDouble())
                 put("borderWidthMm", obj.params.borderWidthMm.toDouble())
+                put("reverseStitchPath", obj.params.reverseStitchPath)
+                put("minDeadStitchMm", obj.params.minDeadStitchMm.toDouble())
             })
 
             val geomObj = JSONObject()
@@ -158,7 +165,9 @@ object DesignSerializer {
                 underlayInsetMm = pObj.optDouble("underlayInsetMm", 0.8).toFloat(),
                 satinAutoSplit = pObj.optBoolean("satinAutoSplit", true),
                 satinMaxWidthMm = pObj.optDouble("satinMaxWidthMm", 7.0).toFloat(),
-                borderWidthMm = pObj.optDouble("borderWidthMm", 2.6).toFloat()
+                borderWidthMm = pObj.optDouble("borderWidthMm", 2.6).toFloat(),
+                reverseStitchPath = pObj.optBoolean("reverseStitchPath", false),
+                minDeadStitchMm = pObj.optDouble("minDeadStitchMm", 0.0).toFloat()
             )
             val gObj = jo.getJSONObject("geometry")
             val geometry: ObjectGeometry = when (gObj.getString("type")) {
@@ -202,7 +211,8 @@ object DesignSerializer {
                     exitPoint = exitPt,
                     visible = jo.optBoolean("visible", true),
                     locked = jo.optBoolean("locked", false),
-                    groupId = jo.optString("groupId").takeIf { it.isNotBlank() }
+                    groupId = jo.optString("groupId").takeIf { it.isNotBlank() },
+                    trimBeforeEntry = jo.optBoolean("trimBeforeEntry", false)
                 )
             )
         }
@@ -212,6 +222,10 @@ object DesignSerializer {
         } else null
         val eAnchor = if (root.has("endX") && root.has("endY")) {
             PointMm(root.getDouble("endX").toFloat(), root.getDouble("endY").toFloat())
+        } else null
+
+        val leadJumpOffset = if (root.has("leadJumpX") && root.has("leadJumpY")) {
+            PointMm(root.getDouble("leadJumpX").toFloat(), root.getDouble("leadJumpY").toFloat())
         } else null
 
         return DesignDocument(
@@ -224,6 +238,7 @@ object DesignSerializer {
             startEndMode = enumValueOrDefault(root.optString("startEndMode"), StartEndMode.AUTO_FIRST_LAST),
             startAnchor = sAnchor,
             endAnchor = eAnchor,
+            leadInJumpOffsetMm = leadJumpOffset,
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             isDirty = false
         )

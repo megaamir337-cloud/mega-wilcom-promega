@@ -30,7 +30,7 @@ object StitchEngine {
     fun generateStitches(obj: EmbroideryObject): List<StitchPoint> {
         val c = obj.colorIndex
         val p = obj.params
-        return when (val g = obj.geometry) {
+        val base = when (val g = obj.geometry) {
             is ObjectGeometry.RawStitchBlock -> {
                 g.stitches.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, c) }
             }
@@ -46,6 +46,18 @@ object StitchEngine {
             is ObjectGeometry.ClosedShape -> {
                 generateClosedShapeStitches(g.points, p, c)
             }
+        }
+        val ordered = if (p.reverseStitchPath && base.size >= 2) base.reversed() else base
+        return if (p.minDeadStitchMm > 0.01f && ordered.size >= 3) {
+            cleanStitchList(
+                stitches = ordered,
+                removeDeadStitches = true,
+                minDeadStitchMm = p.minDeadStitchMm,
+                removePhantomTrims = true,
+                minJumpTrimMm = 1.2f
+            ).stitches
+        } else {
+            ordered
         }
     }
 
@@ -1059,8 +1071,10 @@ object StitchEngine {
             if (current.isNotEmpty()) {
                 val prev = current.last()
                 val d = hypot(p.x - prev.x, p.y - prev.y)
-                if (d >= jumpGapMm && current.size >= 2) {
-                    clusters.add(current)
+                if (d >= jumpGapMm) {
+                    if (current.size >= 2) {
+                        clusters.add(current)
+                    }
                     current = mutableListOf()
                 }
             }
@@ -1249,22 +1263,39 @@ object StitchEngine {
 
     /**
      * Merges all objects with color in [sourceColorIndices] into [targetColorIndex].
+     * When [insertTrimBetweenParts] is true, marks object boundaries where original colors differed
+     * with `trimBeforeEntry = true` so the machine/simulator visibly takes a trim cut before moving to the next part.
      */
     fun mergeColorsInDoc(
         doc: com.example.model.DesignDocument,
         sourceColorIndices: Set<Int>,
-        targetColorIndex: Int
+        targetColorIndex: Int,
+        insertTrimBetweenParts: Boolean = true
     ): com.example.model.DesignDocument {
         if (sourceColorIndices.isEmpty()) return doc
-        val updatedObjs = doc.objects.map { obj ->
+        val origColors = doc.objects.map { it.colorIndex }
+        val updatedObjs = doc.objects.mapIndexed { idx, obj ->
+            val wasDifferentGroupBoundary = idx > 0 &&
+                origColors[idx] != origColors[idx - 1] &&
+                (origColors[idx] in sourceColorIndices || origColors[idx - 1] in sourceColorIndices)
+            val nextTrimBeforeEntry = if (wasDifferentGroupBoundary) {
+                insertTrimBetweenParts
+            } else {
+                obj.trimBeforeEntry
+            }
             if (obj.colorIndex in sourceColorIndices && obj.colorIndex != targetColorIndex) {
                 obj.copy(
                     colorIndex = targetColorIndex,
+                    trimBeforeEntry = nextTrimBeforeEntry,
                     cachedStitches = obj.cachedStitches.map { it.copy(colorIndex = targetColorIndex) }
                 )
-            } else obj
+            } else if (nextTrimBeforeEntry != obj.trimBeforeEntry) {
+                obj.copy(trimBeforeEntry = nextTrimBeforeEntry)
+            } else {
+                obj
+            }
         }
-        return syncStartEndAnchors(doc.copy(objects = updatedObjs))
+        return syncStartEndAnchors(doc.copy(objects = updatedObjs, isDirty = true))
     }
 
     /**
@@ -1440,5 +1471,736 @@ object StitchEngine {
         } else combined
 
         return syncStartEndAnchors(centered)
+    }
+
+    /**
+     * Reverses an object's sewing order (entry <-> exit and stitch traversal direction).
+     */
+    fun reverseObjectStitchDirection(obj: EmbroideryObject): EmbroideryObject {
+        if (obj.locked) return obj
+        return when (val g = obj.geometry) {
+            is ObjectGeometry.RawStitchBlock -> {
+                val flipped = obj.copy(
+                    geometry = ObjectGeometry.RawStitchBlock(g.stitches.reversed()),
+                    entryPoint = obj.exitPoint,
+                    exitPoint = obj.entryPoint
+                )
+                regenerate(flipped)
+            }
+            is ObjectGeometry.OpenShape -> {
+                val flipped = obj.copy(
+                    geometry = ObjectGeometry.OpenShape(g.points.reversed()),
+                    entryPoint = obj.exitPoint,
+                    exitPoint = obj.entryPoint
+                )
+                regenerate(flipped)
+            }
+            else -> {
+                val toggled = obj.copy(
+                    params = obj.params.copy(reverseStitchPath = !obj.params.reverseStitchPath),
+                    entryPoint = obj.exitPoint,
+                    exitPoint = obj.entryPoint
+                )
+                regenerate(toggled)
+            }
+        }
+    }
+
+    /**
+     * Reorders machine execution sequence and individual stitch directions so stitching starts
+     * from the requested edge, center, reverse sequence, or custom canvas tap coordinate.
+     */
+    fun reorderMachinePath(
+        doc: com.example.model.DesignDocument,
+        direction: com.example.model.MachineStartDirection? = null,
+        customStartPoint: PointMm? = null,
+        keepColorGrouping: Boolean = true,
+        arabicUi: Boolean = true
+    ): com.example.model.DesignDocument {
+        if (doc.objects.isEmpty()) return doc
+
+        if (direction == com.example.model.MachineStartDirection.REVERSE_SEQUENCE && customStartPoint == null) {
+            val reversedObjs = doc.objects.reversed().map { obj ->
+                reverseObjectStitchDirection(obj).copy(entryPoint = null, exitPoint = null)
+            }
+            return doc.copy(
+                objects = reversedObjs,
+                startEndMode = com.example.model.StartEndMode.AUTO_FIRST_LAST,
+                startAnchor = null,
+                endAnchor = null,
+                isDirty = true
+            )
+        }
+
+        // Break jump-separated RawStitchBlock islands (>12.1mm jump / JUMP command) so each part routes cleanly
+        val expanded = doc.objects.flatMap { obj ->
+            if (!obj.locked && obj.visible && obj.geometry is ObjectGeometry.RawStitchBlock) {
+                splitObjectIntoJumpParts(obj, jumpGapMm = 12.1f, arabicUi = arabicUi)
+            } else {
+                listOf(obj)
+            }
+        }
+
+        val visibleBounds = boundsOfPoints(
+            expanded.filter { it.visible }.flatMap { it.cachedStitches.map { s -> PointMm(s.x, s.y) } }
+        )
+
+        fun startScore(pt: PointMm): Float = when {
+            customStartPoint != null -> hypot(pt.x - customStartPoint.x, pt.y - customStartPoint.y)
+            direction == com.example.model.MachineStartDirection.TOP_TO_BOTTOM -> pt.y
+            direction == com.example.model.MachineStartDirection.BOTTOM_TO_TOP -> -pt.y
+            direction == com.example.model.MachineStartDirection.LEFT_TO_RIGHT -> pt.x
+            direction == com.example.model.MachineStartDirection.RIGHT_TO_LEFT -> -pt.x
+            direction == com.example.model.MachineStartDirection.CENTER_OUT ->
+                hypot(pt.x - visibleBounds.centerX, pt.y - visibleBounds.centerY)
+            else -> pt.y
+        }
+
+        fun normalEndpoints(obj: EmbroideryObject): Pair<PointMm, PointMm> {
+            val pts = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
+            val list = pts.ifEmpty { obj.cachedStitches }
+            return if (list.isNotEmpty()) {
+                PointMm(list.first().x, list.first().y) to PointMm(list.last().x, list.last().y)
+            } else {
+                val c = boundsOfObject(obj).center
+                c to c
+            }
+        }
+
+        fun bestObjectScore(obj: EmbroideryObject): Float {
+            if (!obj.visible || obj.cachedStitches.isEmpty()) return Float.MAX_VALUE
+            return obj.cachedStitches.minOf { s -> startScore(PointMm(s.x, s.y)) }
+        }
+
+        fun orientObjectAlongDirection(obj: EmbroideryObject, referenceStart: PointMm? = null): EmbroideryObject {
+            if (obj.locked || obj.cachedStitches.size < 2) return obj.copy(entryPoint = null, exitPoint = null)
+            val (firstPt, lastPt) = normalEndpoints(obj)
+            val firstMetric = if (customStartPoint != null && referenceStart != null) {
+                hypot(firstPt.x - referenceStart.x, firstPt.y - referenceStart.y)
+            } else {
+                startScore(firstPt)
+            }
+            val lastMetric = if (customStartPoint != null && referenceStart != null) {
+                hypot(lastPt.x - referenceStart.x, lastPt.y - referenceStart.y)
+            } else {
+                startScore(lastPt)
+            }
+            val oriented = if (lastMetric + 0.25f < firstMetric) {
+                reverseObjectStitchDirection(obj)
+            } else {
+                obj
+            }
+            return oriented.copy(entryPoint = null, exitPoint = null)
+        }
+
+        fun orderSubset(items: List<EmbroideryObject>, initialRef: PointMm?): List<EmbroideryObject> {
+            if (items.size <= 1) {
+                return items.map { orientObjectAlongDirection(it, initialRef) }
+            }
+            val remaining = items.toMutableList()
+            val result = mutableListOf<EmbroideryObject>()
+
+            // Pick the object closest to start direction / custom point
+            val firstIdx = remaining.indices.minByOrNull { idx ->
+                val obj = remaining[idx]
+                if (initialRef != null && customStartPoint == null) {
+                    val (f, l) = normalEndpoints(obj)
+                    min(hypot(f.x - initialRef.x, f.y - initialRef.y), hypot(l.x - initialRef.x, l.y - initialRef.y)) * 0.35f +
+                        bestObjectScore(obj)
+                } else {
+                    bestObjectScore(obj)
+                }
+            } ?: 0
+            var current = orientObjectAlongDirection(remaining.removeAt(firstIdx), customStartPoint ?: initialRef)
+            result.add(current)
+
+            while (remaining.isNotEmpty()) {
+                val (_, curExit) = normalEndpoints(current)
+                val nextIdx = remaining.indices.minByOrNull { idx ->
+                    val cand = remaining[idx]
+                    val (f, l) = normalEndpoints(cand)
+                    val travelDist = min(hypot(f.x - curExit.x, f.y - curExit.y), hypot(l.x - curExit.x, l.y - curExit.y))
+                    val dirScore = bestObjectScore(cand)
+                    if (customStartPoint != null || direction == com.example.model.MachineStartDirection.CENTER_OUT) {
+                        travelDist * 0.7f + dirScore * 0.3f
+                    } else {
+                        dirScore + travelDist * 0.22f
+                    }
+                } ?: 0
+                val chosen = remaining.removeAt(nextIdx)
+                current = orientObjectAlongDirection(
+                    chosen,
+                    if (customStartPoint != null) curExit else null
+                )
+                result.add(current)
+            }
+            return result
+        }
+
+        val orderedObjects = if (keepColorGrouping) {
+            val grouped = expanded.groupBy { it.colorIndex }
+            val orderedGroups = grouped.entries.sortedBy { (_, objs) ->
+                objs.minOfOrNull { bestObjectScore(it) } ?: Float.MAX_VALUE
+            }
+            val out = mutableListOf<EmbroideryObject>()
+            var prevExit: PointMm? = null
+            for ((_, groupObjs) in orderedGroups) {
+                val orderedGroup = orderSubset(groupObjs, prevExit)
+                out.addAll(orderedGroup)
+                prevExit = orderedGroup.lastOrNull()?.let { normalEndpoints(it).second } ?: prevExit
+            }
+            out
+        } else {
+            orderSubset(expanded, null)
+        }
+
+        return doc.copy(
+            objects = orderedObjects,
+            startEndMode = com.example.model.StartEndMode.AUTO_FIRST_LAST,
+            startAnchor = null,
+            endAnchor = null,
+            isDirty = true
+        )
+    }
+
+    data class CleanStitchListResult(
+        val stitches: List<StitchPoint>,
+        val removedDeadStitches: Int,
+        val removedPhantomTrims: Int,
+        val removedMicroJumps: Int
+    )
+
+    data class CleanDesignStats(
+        val doc: com.example.model.DesignDocument,
+        val removedDeadStitches: Int,
+        val removedPhantomTrims: Int,
+        val removedMicroJumps: Int
+    ) {
+        val totalRemoved: Int get() = removedDeadStitches + removedPhantomTrims + removedMicroJumps
+    }
+
+    /**
+     * Filters zero-length / micro dead stitches (< [minDeadStitchMm]) and phantom trims / duplicate jumps
+     * (< [minJumpTrimMm] or stacked without intervening normal stitches) while preserving contour anchors.
+     */
+    fun cleanStitchList(
+        stitches: List<StitchPoint>,
+        removeDeadStitches: Boolean = true,
+        minDeadStitchMm: Float = 0.40f,
+        removePhantomTrims: Boolean = true,
+        minJumpTrimMm: Float = 1.50f
+    ): CleanStitchListResult {
+        if (stitches.isEmpty()) {
+            return CleanStitchListResult(stitches, 0, 0, 0)
+        }
+        var removedDead = 0
+        var removedTrims = 0
+        var removedJumps = 0
+
+        val pass1 = mutableListOf<StitchPoint>()
+        var pendingTravel: StitchPoint? = null
+        var seenNormal = false
+
+        for (i in stitches.indices) {
+            val s = stitches[i]
+            if (s.kind == StitchKind.TRIM || s.kind == StitchKind.JUMP) {
+                if (removePhantomTrims) {
+                    if (!seenNormal) {
+                        // Leading trim/jump inside an object before any stitch is phantom
+                        if (s.kind == StitchKind.TRIM) removedTrims++ else removedJumps++
+                        continue
+                    }
+                    if (pendingTravel != null) {
+                        // Collapse stacked consecutive trims/jumps into a single travel command
+                        if (pendingTravel.kind == StitchKind.TRIM) removedTrims++ else removedJumps++
+                    }
+                    pendingTravel = s
+                } else {
+                    pass1.add(s)
+                }
+                continue
+            }
+
+            if (s.kind == StitchKind.NORMAL) {
+                if (pendingTravel != null) {
+                    val prev = pass1.lastOrNull()
+                    val jumpDist = if (prev != null) hypot(s.x - prev.x, s.y - prev.y) else 0f
+                    if (prev != null && jumpDist < minJumpTrimMm) {
+                        // Phantom trim / micro-jump under threshold
+                        if (pendingTravel.kind == StitchKind.TRIM) removedTrims++ else removedJumps++
+                    } else {
+                        pass1.add(pendingTravel)
+                    }
+                    pendingTravel = null
+                }
+
+                if (removeDeadStitches && pass1.isNotEmpty() && pass1.last().kind == StitchKind.NORMAL) {
+                    val prev = pass1.last()
+                    val dist = hypot(s.x - prev.x, s.y - prev.y)
+                    val isSegmentEnd = (i == stitches.lastIndex) ||
+                        (stitches[i + 1].kind == StitchKind.JUMP || stitches[i + 1].kind == StitchKind.TRIM)
+                    if (dist < 0.05f || (dist < minDeadStitchMm && !isSegmentEnd)) {
+                        removedDead++
+                        continue
+                    }
+                }
+                pass1.add(s)
+                seenNormal = true
+            } else {
+                pass1.add(s)
+            }
+        }
+
+        // Trailing trims/jumps after the final normal stitch inside an object are phantom
+        if (pendingTravel != null) {
+            if (pendingTravel.kind == StitchKind.TRIM) removedTrims++ else removedJumps++
+        }
+        while (removePhantomTrims && pass1.isNotEmpty() &&
+            (pass1.last().kind == StitchKind.TRIM || pass1.last().kind == StitchKind.JUMP)
+        ) {
+            val popped = pass1.removeAt(pass1.lastIndex)
+            if (popped.kind == StitchKind.TRIM) removedTrims++ else removedJumps++
+        }
+
+        return CleanStitchListResult(
+            stitches = pass1,
+            removedDeadStitches = removedDead,
+            removedPhantomTrims = removedTrims,
+            removedMicroJumps = removedJumps
+        )
+    }
+
+    /**
+     * Removes dead / micro stitches and phantom trims/jumps across [targetIds] (or the whole design if empty).
+     */
+    fun cleanDeadStitchesAndPhantomTrims(
+        doc: com.example.model.DesignDocument,
+        targetIds: Set<String> = emptySet(),
+        removeDeadStitches: Boolean = true,
+        minDeadStitchMm: Float = 0.40f,
+        removePhantomTrims: Boolean = true,
+        minJumpTrimMm: Float = 1.50f
+    ): CleanDesignStats {
+        val cleanAll = targetIds.isEmpty()
+        var totalDead = 0
+        var totalTrims = 0
+        var totalJumps = 0
+
+        val cleanedObjs = doc.objects.map { obj ->
+            if (obj.locked || (!cleanAll && obj.id !in targetIds)) {
+                obj
+            } else {
+                val res = cleanStitchList(
+                    stitches = obj.cachedStitches,
+                    removeDeadStitches = removeDeadStitches,
+                    minDeadStitchMm = minDeadStitchMm,
+                    removePhantomTrims = removePhantomTrims,
+                    minJumpTrimMm = minJumpTrimMm
+                )
+                totalDead += res.removedDeadStitches
+                totalTrims += res.removedPhantomTrims
+                totalJumps += res.removedMicroJumps
+
+                val newParams = if (removeDeadStitches) {
+                    obj.params.copy(minDeadStitchMm = minDeadStitchMm)
+                } else {
+                    obj.params.copy(minDeadStitchMm = 0f)
+                }
+                val newGeom = when (val g = obj.geometry) {
+                    is ObjectGeometry.RawStitchBlock -> {
+                        val cleanedRawPts = res.stitches.map { PointMm(it.x, it.y) }
+                        ObjectGeometry.RawStitchBlock(if (cleanedRawPts.size >= 2) cleanedRawPts else g.stitches)
+                    }
+                    else -> g
+                }
+                obj.copy(
+                    geometry = newGeom,
+                    params = newParams,
+                    cachedStitches = res.stitches
+                )
+            }
+        }
+
+        val updatedDoc = syncStartEndAnchors(
+            doc.copy(
+                objects = cleanedObjs,
+                isDirty = doc.isDirty || (totalDead + totalTrims + totalJumps) > 0
+            )
+        )
+        return CleanDesignStats(
+            doc = updatedDoc,
+            removedDeadStitches = totalDead,
+            removedPhantomTrims = totalTrims,
+            removedMicroJumps = totalJumps
+        )
+    }
+
+    /**
+     * Adds a pre-embroidery machine Jump offset (e.g. 5 cm = 50 mm, 10 cm = 100 mm) before stitching begins,
+     * or clears it when [distanceCm] <= 0.
+     */
+    fun applyLeadInJump(
+        doc: com.example.model.DesignDocument,
+        distanceCm: Float,
+        direction: com.example.model.LeadInJumpDirection = com.example.model.LeadInJumpDirection.FROM_TOP,
+        fromHoopCenter: Boolean = false
+    ): com.example.model.DesignDocument {
+        if (fromHoopCenter) {
+            val firstPt = doc.currentFirstStitch ?: return doc
+            val offset = PointMm(-firstPt.x, -firstPt.y)
+            val dist = hypot(offset.x, offset.y)
+            return doc.copy(
+                leadInJumpOffsetMm = if (dist >= 0.5f) offset else null,
+                startEndMode = com.example.model.StartEndMode.AUTO_FIRST_LAST,
+                startAnchor = null,
+                isDirty = true
+            )
+        }
+        if (distanceCm <= 0.05f) {
+            return doc.copy(
+                leadInJumpOffsetMm = null,
+                isDirty = true
+            )
+        }
+        val distMm = (distanceCm * 10f).coerceIn(5f, 300f)
+        val offset = PointMm(direction.offsetXSign * distMm, direction.offsetYSign * distMm)
+        return doc.copy(
+            leadInJumpOffsetMm = offset,
+            startEndMode = com.example.model.StartEndMode.AUTO_FIRST_LAST,
+            startAnchor = null,
+            isDirty = true
+        )
+    }
+
+    enum class SpeedOptimizeLevel(
+        val label: String,
+        val labelAr: String,
+        val spacingMultiplier: Float,
+        val minMicroMm: Float,
+        val targetStitchLenMm: Float,
+        val minJumpTrimMm: Float,
+        val simplifyHeavyUnderlay: Boolean
+    ) {
+        SAFE_FAST(
+            label = "Gentle Speed Boost",
+            labelAr = "تسريع خفيف وآمن (حفاظ على الشكل)",
+            spacingMultiplier = 1.12f,
+            minMicroMm = 0.55f,
+            targetStitchLenMm = 4.6f,
+            minJumpTrimMm = 2.4f,
+            simplifyHeavyUnderlay = false
+        ),
+        BALANCED_PROD(
+            label = "Balanced Production",
+            labelAr = "تسريع إنتاجي متوازن (موصى به)",
+            spacingMultiplier = 1.22f,
+            minMicroMm = 0.72f,
+            targetStitchLenMm = 5.0f,
+            minJumpTrimMm = 3.0f,
+            simplifyHeavyUnderlay = true
+        ),
+        TURBO_MAX(
+            label = "Maximum Machine Speed",
+            labelAr = "أقصى سرعة للماكينة الحقيقية",
+            spacingMultiplier = 1.32f,
+            minMicroMm = 0.90f,
+            targetStitchLenMm = 5.5f,
+            minJumpTrimMm = 3.6f,
+            simplifyHeavyUnderlay = true
+        )
+    }
+
+    data class MachineTimeEstimate(
+        val stitches: Int,
+        val trimsAndJumps: Int,
+        val colorStops: Int,
+        val estimatedSeconds: Int
+    )
+
+    data class SpeedOptimizeStats(
+        val doc: com.example.model.DesignDocument,
+        val before: MachineTimeEstimate,
+        val after: MachineTimeEstimate,
+        val removedMicroStitches: Int,
+        val removedTrimsAndJumps: Int
+    ) {
+        val stitchesSaved: Int get() = (before.stitches - after.stitches).coerceAtLeast(0)
+        val secondsSaved: Int get() = (before.estimatedSeconds - after.estimatedSeconds).coerceAtLeast(0)
+        val timeSavedPercent: Int
+            get() = if (before.estimatedSeconds > 0) {
+                ((secondsSaved * 100f) / before.estimatedSeconds).roundToInt().coerceIn(0, 99)
+            } else 0
+    }
+
+    /**
+     * Estimates real industrial embroidery machine runtime in seconds:
+     * - Micro stitches (< 0.9 mm) force head deceleration (~380 SPM)
+     * - Normal balanced stitches (0.9..4.5 mm) run at ~900 SPM
+     * - Trims/Jumps add deceleration + tie-in overhead; Color Stops add needle change overhead
+     */
+    fun estimateMachineTime(doc: com.example.model.DesignDocument): MachineTimeEstimate {
+        val visibleObjs = doc.objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
+        if (visibleObjs.isEmpty()) return MachineTimeEstimate(0, 0, 0, 0)
+
+        var normalCount = 0
+        var trimsAndJumps = 0
+        var colorStops = 1
+        var totalSec = 2.0f
+
+        var prevColor = visibleObjs.first().colorIndex
+        var prevExit: PointMm? = null
+
+        for ((objIdx, obj) in visibleObjs.withIndex()) {
+            if (objIdx > 0) {
+                if (obj.colorIndex != prevColor) {
+                    colorStops++
+                    trimsAndJumps++
+                    totalSec += 12.0f
+                } else {
+                    val entry = obj.cachedStitches.firstOrNull()
+                    val jumpDist = if (prevExit != null && entry != null) {
+                        hypot(entry.x - prevExit.x, entry.y - prevExit.y)
+                    } else 0f
+                    if (obj.trimBeforeEntry || jumpDist >= 3.5f) {
+                        trimsAndJumps++
+                        totalSec += 4.8f
+                    }
+                }
+            }
+            prevColor = obj.colorIndex
+
+            var lastNormal: PointMm? = null
+            for (s in obj.cachedStitches) {
+                when (s.kind) {
+                    StitchKind.TRIM -> {
+                        trimsAndJumps++
+                        totalSec += 4.8f
+                    }
+                    StitchKind.JUMP -> {
+                        trimsAndJumps++
+                        totalSec += 1.6f
+                    }
+                    StitchKind.NORMAL -> {
+                        normalCount++
+                        val cur = PointMm(s.x, s.y)
+                        if (lastNormal != null) {
+                            val d = hypot(cur.x - lastNormal.x, cur.y - lastNormal.y)
+                            totalSec += when {
+                                d < 0.90f -> 1f / 6.33f
+                                d > 4.80f -> 1f / 11.3f
+                                else -> 1f / 15.0f
+                            }
+                        } else {
+                            totalSec += 1f / 12.0f
+                        }
+                        lastNormal = cur
+                    }
+                    else -> Unit
+                }
+            }
+            val exitPt = obj.cachedStitches.lastOrNull()
+            if (exitPt != null) prevExit = PointMm(exitPt.x, exitPt.y)
+        }
+        return MachineTimeEstimate(
+            stitches = normalCount,
+            trimsAndJumps = trimsAndJumps,
+            colorStops = colorStops,
+            estimatedSeconds = totalSec.roundToInt().coerceAtLeast(1)
+        )
+    }
+
+    private fun decimateSlowRawStitches(
+        stitches: List<StitchPoint>,
+        minStepMm: Float,
+        maxCombinedLenMm: Float
+    ): Pair<List<StitchPoint>, Int> {
+        if (stitches.size < 4) return stitches to 0
+        val out = mutableListOf<StitchPoint>()
+        var removed = 0
+        var i = 0
+        while (i < stitches.size) {
+            val cur = stitches[i]
+            if (cur.kind != StitchKind.NORMAL || out.isEmpty() || out.last().kind != StitchKind.NORMAL) {
+                out.add(cur)
+                i++
+                continue
+            }
+            val prev = out.last()
+            val d1 = hypot(cur.x - prev.x, cur.y - prev.y)
+            val next = stitches.getOrNull(i + 1)
+            if (next != null && next.kind == StitchKind.NORMAL && d1 < minStepMm) {
+                val combined = hypot(next.x - prev.x, next.y - prev.y)
+                if (combined <= maxCombinedLenMm) {
+                    val v1x = cur.x - prev.x
+                    val v1y = cur.y - prev.y
+                    val v2x = next.x - cur.x
+                    val v2y = next.y - cur.y
+                    val d2 = hypot(v2x, v2y)
+                    val dot = if (d1 > 0.001f && d2 > 0.001f) {
+                        (v1x * v2x + v1y * v2y) / (d1 * d2)
+                    } else 1f
+                    if (dot > 0.55f || d1 < 0.45f) {
+                        removed++
+                        i++
+                        continue
+                    }
+                }
+            }
+            out.add(cur)
+            i++
+        }
+        return out to removed
+    }
+
+    /**
+     * Optimizes the design for faster, smoother stitching on physical embroidery machines:
+     * - Cleans slow micro-stitches (< [level.minMicroMm]) & unnecessary phantom trims
+     * - Increases stitch step length & loosens over-dense spacing safely
+     * - Simplifies heavy double/tatami underlays that double needle count
+     * - Reorders objects within color blocks via nearest-neighbor to minimize jump distance
+     */
+    fun optimizeDesignForMachineSpeed(
+        doc: com.example.model.DesignDocument,
+        level: SpeedOptimizeLevel = SpeedOptimizeLevel.BALANCED_PROD,
+        targetIds: Set<String> = emptySet(),
+        keepColorsSeparate: Boolean = true
+    ): SpeedOptimizeStats {
+        val before = estimateMachineTime(doc)
+        val optimizeAll = targetIds.isEmpty()
+        var removedMicro = 0
+        var removedTrims = 0
+
+        val optimizedObjs = doc.objects.map { obj ->
+            if (obj.locked || (!optimizeAll && obj.id !in targetIds)) {
+                obj
+            } else {
+                val cleanRes = cleanStitchList(
+                    stitches = obj.cachedStitches,
+                    removeDeadStitches = true,
+                    minDeadStitchMm = level.minMicroMm,
+                    removePhantomTrims = true,
+                    minJumpTrimMm = level.minJumpTrimMm
+                )
+                removedMicro += cleanRes.removedDeadStitches
+                removedTrims += cleanRes.removedPhantomTrims + cleanRes.removedMicroJumps
+
+                val newParams = obj.params.copy(
+                    stitchSpacingMm = (obj.params.stitchSpacingMm * level.spacingMultiplier).coerceIn(0.32f, 0.78f),
+                    stitchLengthMm = max(obj.params.stitchLengthMm, level.targetStitchLenMm).coerceIn(2.0f, 6.0f),
+                    minDeadStitchMm = max(obj.params.minDeadStitchMm, level.minMicroMm),
+                    underlay1 = if (level.simplifyHeavyUnderlay &&
+                        (obj.params.underlay1 == UnderlayType.TATAMI || obj.params.underlay1 == UnderlayType.DOUBLE_ZIGZAG)
+                    ) UnderlayType.CENTER_RUN else obj.params.underlay1,
+                    underlay2 = if (level == SpeedOptimizeLevel.TURBO_MAX ||
+                        (level.simplifyHeavyUnderlay && obj.params.underlay2 != UnderlayType.NONE)
+                    ) UnderlayType.NONE else obj.params.underlay2
+                )
+
+                when (val g = obj.geometry) {
+                    is ObjectGeometry.RawStitchBlock -> {
+                        val (decimated, decRemoved) = decimateSlowRawStitches(
+                            stitches = cleanRes.stitches,
+                            minStepMm = level.minMicroMm,
+                            maxCombinedLenMm = level.targetStitchLenMm
+                        )
+                        removedMicro += decRemoved
+                        val rawPts = decimated.map { PointMm(it.x, it.y) }
+                        obj.copy(
+                            geometry = ObjectGeometry.RawStitchBlock(if (rawPts.size >= 2) rawPts else g.stitches),
+                            params = newParams,
+                            cachedStitches = decimated
+                        )
+                    }
+                    else -> regenerate(obj.copy(params = newParams))
+                }
+            }
+        }
+
+        fun objEndpoints(obj: EmbroideryObject): Pair<PointMm, PointMm> {
+            val pts = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
+            val list = pts.ifEmpty { obj.cachedStitches }
+            return if (list.isNotEmpty()) {
+                PointMm(list.first().x, list.first().y) to PointMm(list.last().x, list.last().y)
+            } else {
+                val c = boundsOfObject(obj).center
+                c to c
+            }
+        }
+
+        fun reorderNearest(items: List<EmbroideryObject>, startRef: PointMm?): List<EmbroideryObject> {
+            if (items.size <= 1) return items
+            val remaining = items.toMutableList()
+            val out = mutableListOf<EmbroideryObject>()
+            val firstIdx = if (startRef != null) {
+                remaining.indices.minByOrNull { idx ->
+                    val (f, l) = objEndpoints(remaining[idx])
+                    min(hypot(f.x - startRef.x, f.y - startRef.y), hypot(l.x - startRef.x, l.y - startRef.y))
+                } ?: 0
+            } else 0
+            var cur = remaining.removeAt(firstIdx)
+            if (startRef != null && !cur.locked) {
+                val (f, l) = objEndpoints(cur)
+                if (hypot(l.x - startRef.x, l.y - startRef.y) + 0.5f < hypot(f.x - startRef.x, f.y - startRef.y)) {
+                    cur = reverseObjectStitchDirection(cur)
+                }
+            }
+            out.add(cur)
+            while (remaining.isNotEmpty()) {
+                val (_, curExit) = objEndpoints(cur)
+                val nextIdx = remaining.indices.minByOrNull { idx ->
+                    val (f, l) = objEndpoints(remaining[idx])
+                    min(hypot(f.x - curExit.x, f.y - curExit.y), hypot(l.x - curExit.x, l.y - curExit.y))
+                } ?: 0
+                var cand = remaining.removeAt(nextIdx)
+                if (!cand.locked) {
+                    val (f, l) = objEndpoints(cand)
+                    if (hypot(l.x - curExit.x, l.y - curExit.y) + 0.5f < hypot(f.x - curExit.x, f.y - curExit.y)) {
+                        cand = reverseObjectStitchDirection(cand)
+                    }
+                }
+                out.add(cand)
+                cur = cand
+            }
+            return out
+        }
+
+        val routedObjs = if (!optimizeAll) {
+            optimizedObjs
+        } else if (keepColorsSeparate) {
+            val out = mutableListOf<EmbroideryObject>()
+            var block = mutableListOf<EmbroideryObject>()
+            var refExit: PointMm? = null
+            for (obj in optimizedObjs) {
+                if (block.isEmpty() || block.first().colorIndex == obj.colorIndex) {
+                    block.add(obj)
+                } else {
+                    val sortedBlock = reorderNearest(block, refExit)
+                    out.addAll(sortedBlock)
+                    refExit = sortedBlock.lastOrNull()?.let { objEndpoints(it).second } ?: refExit
+                    block = mutableListOf(obj)
+                }
+            }
+            if (block.isNotEmpty()) {
+                out.addAll(reorderNearest(block, refExit))
+            }
+            out
+        } else {
+            reorderNearest(optimizedObjs, null)
+        }
+
+        val finalDoc = syncStartEndAnchors(
+            doc.copy(
+                objects = routedObjs,
+                isDirty = true
+            )
+        )
+        val after = estimateMachineTime(finalDoc)
+        return SpeedOptimizeStats(
+            doc = finalDoc,
+            before = before,
+            after = after,
+            removedMicroStitches = removedMicro,
+            removedTrimsAndJumps = removedTrims
+        )
     }
 }

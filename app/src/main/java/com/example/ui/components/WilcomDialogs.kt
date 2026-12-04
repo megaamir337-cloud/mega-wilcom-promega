@@ -59,8 +59,10 @@ import com.example.data.DesignEntity
 import com.example.engine.StitchEngine
 import com.example.engine.ThreadCatalog
 import com.example.model.DesignDocument
+import com.example.model.LeadInJumpDirection
 import com.example.model.LetteringCurve
 import com.example.model.LetteringFontStyle
+import com.example.model.MachineStartDirection
 import com.example.model.RectMm
 import com.example.model.StartEndMode
 import com.example.model.StitchType
@@ -68,6 +70,7 @@ import com.example.model.ThreadColor
 import com.example.ui.theme.StudioCobalt
 import com.example.ui.theme.StudioHoopRed
 import com.example.ui.theme.StudioSelectGreen
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
@@ -188,7 +191,9 @@ fun ProductionWorksheetDialog(
     doc: DesignDocument,
     arabicUi: Boolean,
     onDismiss: () -> Unit,
-    onExportDst: () -> Unit
+    onExportDst: () -> Unit,
+    onExportDsb: () -> Unit = {},
+    onExportEmp: () -> Unit = {}
 ) {
     val hoop = ThreadCatalog.hoopById(doc.hoopId)
     val b = doc.bounds
@@ -247,8 +252,16 @@ fun ProductionWorksheetDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onDismiss(); onExportDst() }) {
-                Text(if (arabicUi) "تصدير .DST" else "Export .DST")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                Button(onClick = { onDismiss(); onExportDst() }) {
+                    Text(if (arabicUi) "تصدير .DST" else "Export .DST")
+                }
+                FilledTonalButton(onClick = { onDismiss(); onExportDsb() }) {
+                    Text(if (arabicUi) "تصدير .DSB" else "Export .DSB")
+                }
+                FilledTonalButton(onClick = { onDismiss(); onExportEmp() }) {
+                    Text(if (arabicUi) "تصدير .EMP" else "Export .EMP")
+                }
             }
         },
         dismissButton = {
@@ -365,7 +378,7 @@ fun SavedDesignsDialog(
                         Text(if (arabicUi) "قالب وردة" else "Floral Sample")
                     }
                     FilledTonalButton(onClick = { onDismiss(); onImportExternalFile() }, modifier = Modifier.weight(1f)) {
-                        Text(if (arabicUi) "فتح .DST" else "Import .DST")
+                        Text(if (arabicUi) "فتح .DST/.DSB/.EMP" else "Import Machine File")
                     }
                 }
                 HorizontalDivider()
@@ -706,6 +719,7 @@ fun StartEndDialog(
     doc: DesignDocument,
     arabicUi: Boolean,
     onSelectMode: (StartEndMode) -> Unit,
+    onOpenMachineStartPath: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val lastPt = doc.objects.lastOrNull { it.visible && it.cachedStitches.isNotEmpty() }
@@ -747,6 +761,132 @@ fun StartEndDialog(
                         }
                     }
                 }
+                HorizontalDivider()
+                Button(
+                    onClick = { onDismiss(); onOpenMachineStartPath() },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (arabicUi) "تغيير مكان بداية شغل الماكينة (من فوق / أسفل / نقطة)" else "Reorder Start Path (Top / Bottom / Tap)")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إغلاق" else "Close") }
+        }
+    )
+}
+
+@Composable
+fun MachineStartPathDialog(
+    doc: DesignDocument,
+    arabicUi: Boolean,
+    onApplyDirection: (direction: MachineStartDirection, keepColorGrouping: Boolean) -> Unit,
+    onPickPointOnCanvas: (keepColorGrouping: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var keepColorGrouping by remember { mutableStateOf(true) }
+    val curStart = doc.effectiveStartPoint
+    val curEnd = doc.effectiveEndPoint
+    val startCoord = if (curStart != null) "%.1f, %.1f".format(curStart.x, curStart.y) else "—"
+    val endCoord = if (curEnd != null) "%.1f, %.1f".format(curEnd.x, curEnd.y) else "—"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "تحديد بداية ومسار شغل الماكينة" else "Machine Start Position & Path Order") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (arabicUi) {
+                        "اختر من أين تبدأ الماكينة التحديد والتطريز (مثلاً اجعل الشغل يبدأ من فوق بدلاً من النهاية أو اضغط على أي مكان بالرسمة):"
+                    } else {
+                        "Choose where the machine begins sewing and reorder all stitches cleanly:"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (arabicUi) "البداية الحالية: ($startCoord)" else "Start: ($startCoord)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioSelectGreen,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (arabicUi) "النهاية: ($endCoord)" else "End: ($endCoord)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioHoopRed,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "تجميع كل لون معاً (تقليل تغيير الخيط)" else "Keep colors grouped together",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = keepColorGrouping, onCheckedChange = { keepColorGrouping = it })
+                }
+
+                Button(
+                    onClick = {
+                        onPickPointOnCanvas(keepColorGrouping)
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pick_machine_start_point_btn")
+                ) {
+                    Text(if (arabicUi) "اختيار مكان البداية بالضغط على الرسمة" else "Tap Start Location on Canvas")
+                }
+
+                HorizontalDivider()
+
+                MachineStartDirection.entries.forEach { dir ->
+                    val isTop = dir == MachineStartDirection.TOP_TO_BOTTOM
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                onApplyDirection(dir, keepColorGrouping)
+                                onDismiss()
+                            }
+                            .testTag("machine_dir_${dir.name.lowercase()}"),
+                        color = if (isTop) StudioSelectGreen.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (arabicUi) dir.labelAr else dir.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isTop) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (isTop) StudioSelectGreen else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -759,6 +899,10 @@ fun StartEndDialog(
 fun ZoomPresetsDialog(
     currentZoom: Float,
     arabicUi: Boolean,
+    autoPathDetailOnZoom: Boolean = true,
+    clearPathsMode: Boolean = false,
+    onToggleAutoPathDetail: (Boolean) -> Unit = {},
+    onToggleClearPaths: () -> Unit = {},
     onSelectPercent: (Int) -> Unit,
     onZoomFit: () -> Unit,
     onResetCenter: () -> Unit,
@@ -794,6 +938,33 @@ fun ZoomPresetsDialog(
                         }
                     }
                 }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (arabicUi) {
+                            "توضيح المسارات ونقاط الإبرة تلقائياً عند التكبير"
+                        } else {
+                            "Auto-clarify paths & needle points on zoom"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = autoPathDetailOnZoom,
+                        onCheckedChange = onToggleAutoPathDetail
+                    )
+                }
+                ChoiceChip(
+                    label = if (arabicUi) {
+                        if (clearPathsMode) "✓ وضع المسارات والشكل الواضح (مفعّل)" else "تشغيل وضع المسارات والشكل الواضح (خطوط + أسهم)"
+                    } else {
+                        if (clearPathsMode) "✓ Clear Paths Mode (ON)" else "Enable Clear Paths & Shape Inspection"
+                    },
+                    selected = clearPathsMode,
+                    onClick = { onToggleClearPaths() }
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     FilledTonalButton(
                         onClick = { onZoomFit(); onDismiss() },
@@ -970,7 +1141,7 @@ fun ResizeDesignDialog(
 fun ColorManagerDialog(
     doc: DesignDocument,
     arabicUi: Boolean,
-    onMergeColors: (Set<Int>, Int) -> Unit,
+    onMergeColors: (Set<Int>, Int, Boolean) -> Unit,
     onSplitColor: (Int) -> Unit,
     onDeleteColor: (Int) -> Unit,
     onThinColor: (Int) -> Unit,
@@ -985,6 +1156,7 @@ fun ColorManagerDialog(
         }
     }
     var checkedForMerge by remember(doc.objects) { mutableStateOf(setOf<Int>()) }
+    var insertTrimBetweenMerged by remember { mutableStateOf(true) }
     var showAddSwatchRow by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -1118,9 +1290,36 @@ fun ColorManagerDialog(
                     if (checkedForMerge.size >= 2) {
                         val targetIdx = checkedForMerge.first()
                         val targetName = colorMap[targetIdx]?.let { if (arabicUi) it.nameAr else it.name } ?: "#${targetIdx + 1}"
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (arabicUi) "أخذ مقص (✂) عند الانتقال للجزء الثاني" else "Keep Trim Cut (✂) Between Merged Parts",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    Text(
+                                        text = if (arabicUi) "تظهر في المحاكاة والماكينة أن الإبرة تقص الخيط وتنتقل" else "Shows scissors trim & travel in simulator and machine",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = insertTrimBetweenMerged,
+                                    onCheckedChange = { insertTrimBetweenMerged = it },
+                                    modifier = Modifier.testTag("merge_trim_switch")
+                                )
+                            }
+                        }
                         Button(
                             onClick = {
-                                onMergeColors(checkedForMerge, targetIdx)
+                                onMergeColors(checkedForMerge, targetIdx, insertTrimBetweenMerged)
                                 checkedForMerge = emptySet()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
@@ -1209,7 +1408,7 @@ fun MergeDesignsDialog(
                     onClick = { onPickFileToMerge(placement, keepSeparateColors); onDismiss() },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (arabicUi) "اختيار ملف (.DST / .EMB) ودمجه فوراً" else "Pick .DST / .EMB File & Merge")
+                    Text(if (arabicUi) "اختيار ملف (.DST / .DSB / .EMP / .EMB) ودمجه فوراً" else "Pick .DST / .DSB / .EMP / .EMB File & Merge")
                 }
 
                 if (otherTabs.isNotEmpty()) {
@@ -1274,6 +1473,451 @@ fun MergeDesignsDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text(if (arabicUi) "إغلاق" else "Close") }
+        }
+    )
+}
+
+@Composable
+fun CleanStitchesAndTrimsDialog(
+    doc: DesignDocument,
+    hasSelection: Boolean,
+    selectedObjectIds: Set<String>,
+    arabicUi: Boolean,
+    onConfirm: (
+        wholeDesign: Boolean,
+        removeDeadStitches: Boolean,
+        minDeadStitchMm: Float,
+        removePhantomTrims: Boolean,
+        minJumpTrimMm: Float
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var wholeDesign by remember { mutableStateOf(!hasSelection) }
+    var removeDead by remember { mutableStateOf(true) }
+    var minDeadMm by remember { mutableFloatStateOf(0.40f) }
+    var removeTrims by remember { mutableStateOf(true) }
+    var minJumpMm by remember { mutableFloatStateOf(1.50f) }
+
+    val previewStats = remember(doc, wholeDesign, selectedObjectIds, removeDead, minDeadMm, removeTrims, minJumpMm) {
+        StitchEngine.cleanDeadStitchesAndPhantomTrims(
+            doc = doc,
+            targetIds = if (wholeDesign) emptySet() else selectedObjectIds,
+            removeDeadStitches = removeDead,
+            minDeadStitchMm = minDeadMm,
+            removePhantomTrims = removeTrims,
+            minJumpTrimMm = minJumpMm
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "إزالة الغرز الميتة والمقصات الوهمية" else "Remove Dead Stitches & Phantom Trims") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (hasSelection) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChoiceChip(if (arabicUi) "كامل التصميم" else "Whole Design", wholeDesign) { wholeDesign = true }
+                        ChoiceChip(if (arabicUi) "المحدد فقط" else "Selected Only", !wholeDesign) { wholeDesign = false }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "إزالة الغرز الميتة والصفرية (المكدّسة)" else "Remove dead / zero-length stitches",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = removeDead, onCheckedChange = { removeDead = it })
+                }
+
+                if (removeDead) {
+                    Text(
+                        text = if (arabicUi) {
+                            "أقل طول غرزة مسموح: ${"%.2f".format(minDeadMm)} مم"
+                        } else {
+                            "Min Stitch Length: ${"%.2f".format(minDeadMm)} mm"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0.30f, 0.40f, 0.55f, 0.75f).forEach { v ->
+                            ChoiceChip("${"%.2f".format(v)} مم", minDeadMm == v) { minDeadMm = v }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "إزالة المقصات الوهمية والنطات المكررة" else "Remove phantom trims & micro jumps",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = removeTrims, onCheckedChange = { removeTrims = it })
+                }
+
+                if (removeTrims) {
+                    Text(
+                        text = if (arabicUi) {
+                            "تجاهل المقص/النط الأقصر من: ${"%.1f".format(minJumpMm)} مم"
+                        } else {
+                            "Strip trims/jumps shorter than: ${"%.1f".format(minJumpMm)} mm"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1.0f, 1.5f, 2.5f, 4.0f).forEach { v ->
+                            ChoiceChip("${"%.1f".format(v)} مم", minJumpMm == v) { minJumpMm = v }
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (previewStats.totalRemoved > 0) {
+                        StudioSelectGreen.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val phantomTotal = previewStats.removedPhantomTrims + previewStats.removedMicroJumps
+                        Text(
+                            text = if (arabicUi) {
+                                "فحص فوري: ${previewStats.removedDeadStitches} غرزة ميتة • $phantomTotal مقص/نطة وهمية"
+                            } else {
+                                "Scan: ${previewStats.removedDeadStitches} dead stitches • $phantomTotal phantom trims/jumps"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = if (previewStats.totalRemoved > 0) StudioSelectGreen else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(wholeDesign, removeDead, minDeadMm, removeTrims, minJumpMm)
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("confirm_clean_stitches_btn")
+            ) {
+                Text(if (arabicUi) "تنظيف الآن" else "Clean Now")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إلغاء" else "Cancel") }
+        }
+    )
+}
+
+@Composable
+fun LeadInJumpDialog(
+    doc: DesignDocument,
+    arabicUi: Boolean,
+    onApplyJump: (distanceCm: Float, direction: LeadInJumpDirection, fromHoopCenter: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val existingOffset = doc.leadInJumpOffsetMm
+    val initialDistCm = remember(existingOffset) {
+        if (existingOffset != null) {
+            (hypot(existingOffset.x, existingOffset.y) / 10f).coerceIn(1f, 30f)
+        } else 5.0f
+    }
+    var distanceCmText by remember { mutableStateOf("%.1f".format(initialDistCm)) }
+    var selectedDir by remember {
+        mutableStateOf(
+            when {
+                existingOffset == null -> LeadInJumpDirection.FROM_TOP
+                kotlin.math.abs(existingOffset.y) >= kotlin.math.abs(existingOffset.x) && existingOffset.y < 0f -> LeadInJumpDirection.FROM_TOP
+                kotlin.math.abs(existingOffset.y) >= kotlin.math.abs(existingOffset.x) && existingOffset.y >= 0f -> LeadInJumpDirection.FROM_BOTTOM
+                existingOffset.x < 0f -> LeadInJumpDirection.FROM_LEFT
+                else -> LeadInJumpDirection.FROM_RIGHT
+            }
+        )
+    }
+    var fromHoopCenter by remember { mutableStateOf(false) }
+
+    val parsedCm = distanceCmText.toFloatOrNull()?.coerceIn(0f, 30f) ?: 5.0f
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "إضافة جامب قبل بدء التطريز" else "Pre-Stitch Lead-In Jump") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (arabicUi) {
+                        "تبدأ الماكينة بعمل جامب (بدون غرز) بالمسافة المطلوبة مثل 5 سم أو 10 سم ثم يبدأ التطريز مباشرة:"
+                    } else {
+                        "Machine executes a non-stitching jump (e.g., 5 cm or 10 cm) before starting embroidery:"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    text = if (arabicUi) "اختر مسافة الجامب بالسنتي (سم):" else "Jump Distance (cm):",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(3f, 5f, 8f, 10f, 15f).forEach { cm ->
+                        val active = !fromHoopCenter && kotlin.math.abs(parsedCm - cm) < 0.05f
+                        ChoiceChip(
+                            label = if (arabicUi) "${cm.toInt()} سم (${(cm * 10).toInt()} مم)" else "${cm.toInt()} cm",
+                            selected = active
+                        ) {
+                            fromHoopCenter = false
+                            distanceCmText = "%.1f".format(cm)
+                        }
+                    }
+                }
+
+                if (!fromHoopCenter) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = distanceCmText,
+                            onValueChange = { distanceCmText = it },
+                            label = { Text(if (arabicUi) "مسافة الجامب (سم)" else "Jump (cm)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "= ${(parsedCm * 10f).roundToInt()} ${if (arabicUi) "مم" else "mm"}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = StudioCobalt
+                        )
+                    }
+                    Slider(
+                        value = parsedCm.coerceIn(1f, 25f),
+                        onValueChange = { distanceCmText = "%.1f".format(it) },
+                        valueRange = 1f..25f
+                    )
+
+                    Text(
+                        text = if (arabicUi) "اتجاه حركة الجامب قبل التطريز:" else "Jump Approach Direction:",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    LeadInJumpDirection.entries.forEach { dir ->
+                        val active = selectedDir == dir
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedDir = dir },
+                            color = if (active) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = if (arabicUi) dir.labelAr else dir.label,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "أو جامب مباشرة من مركز الطارة (0, 0) لأول غرزة" else "Or jump from Hoop Center (0, 0) to first stitch",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = fromHoopCenter, onCheckedChange = { fromHoopCenter = it })
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (existingOffset != null) {
+                    TextButton(
+                        onClick = {
+                            onApplyJump(0f, selectedDir, false)
+                            onDismiss()
+                        }
+                    ) {
+                        Text(if (arabicUi) "إلغاء الجامب" else "Clear Jump", color = StudioHoopRed)
+                    }
+                }
+                Button(
+                    onClick = {
+                        onApplyJump(parsedCm, selectedDir, fromHoopCenter)
+                        onDismiss()
+                    },
+                    modifier = Modifier.testTag("confirm_lead_jump_btn")
+                ) {
+                    Text(if (arabicUi) "تطبيق الجامب" else "Apply Jump")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إغلاق" else "Close") }
+        }
+    )
+}
+
+@Composable
+fun SpeedOptimizeDialog(
+    doc: DesignDocument,
+    hasSelection: Boolean,
+    selectedObjectIds: Set<String>,
+    arabicUi: Boolean,
+    onConfirm: (wholeDesign: Boolean, level: StitchEngine.SpeedOptimizeLevel, keepColorsSeparate: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedLevel by remember { mutableStateOf(StitchEngine.SpeedOptimizeLevel.BALANCED_PROD) }
+    var wholeDesign by remember(hasSelection) { mutableStateOf(!hasSelection) }
+    var keepColorsSeparate by remember { mutableStateOf(true) }
+
+    var previewStats by remember { mutableStateOf<StitchEngine.SpeedOptimizeStats?>(null) }
+    val targetIds = if (wholeDesign) emptySet() else selectedObjectIds
+
+    androidx.compose.runtime.LaunchedEffect(doc, selectedLevel, wholeDesign, keepColorsSeparate, selectedObjectIds) {
+        val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            StitchEngine.optimizeDesignForMachineSpeed(
+                doc = doc,
+                level = selectedLevel,
+                targetIds = targetIds,
+                keepColorsSeparate = keepColorsSeparate
+            )
+        }
+        previewStats = result
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "تسريع التصميم للماكينة الحقيقية" else "Machine Speed Optimizer") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (arabicUi) {
+                        "يسرّع التصميم على ماكينة التطريز عبر إزالة الغرز الدقيقة البطيئة، تقليل المقصات غير الضرورية، وتنعيم المسافات وأقصر مسار للانتقال:"
+                    } else {
+                        "Accelerates production stitching by cleaning micro-stitches, reducing unnecessary trims, optimizing step lengths, and minimizing travel jumps:"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                val stats = previewStats
+                if (stats != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = StudioCobalt.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = if (arabicUi) {
+                                    "تحسن متوقع: أسرع بنسبة ${stats.timeSavedPercent}%!"
+                                } else {
+                                    "Projected Gain: ${stats.timeSavedPercent}% Faster!"
+                                },
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = StudioSelectGreen
+                            )
+                            InfoLine(
+                                label = if (arabicUi) "الزمن التقديري على الماكينة" else "Est. Machine Runtime",
+                                value = if (arabicUi) {
+                                    "${stats.before.estimatedSeconds}ث ← ${stats.after.estimatedSeconds}ث"
+                                } else {
+                                    "${stats.before.estimatedSeconds}s -> ${stats.after.estimatedSeconds}s"
+                                }
+                            )
+                            InfoLine(
+                                label = if (arabicUi) "عدد الغرز" else "Stitch Count",
+                                value = "${stats.before.stitches} ← ${stats.after.stitches} (-${stats.stitchesSaved})"
+                            )
+                            InfoLine(
+                                label = if (arabicUi) "المقصات والنطات" else "Trims & Jumps",
+                                value = "${stats.before.trimsAndJumps} ← ${stats.after.trimsAndJumps}"
+                            )
+                        }
+                    }
+                }
+
+                if (hasSelection) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        ChoiceChip(if (arabicUi) "التصميم بالكامل" else "Whole Design", wholeDesign) { wholeDesign = true }
+                        ChoiceChip(if (arabicUi) "المحدد فقط" else "Selected Only", !wholeDesign) { wholeDesign = false }
+                    }
+                }
+
+                Text(
+                    text = if (arabicUi) "درجة تسريع الماكينة:" else "Optimization Level:",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                StitchEngine.SpeedOptimizeLevel.entries.forEach { lvl ->
+                    val active = selectedLevel == lvl
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { selectedLevel = lvl },
+                        color = if (active) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Text(
+                                text = if (arabicUi) lvl.labelAr else lvl.label,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (arabicUi) {
+                                    "الحد الأدنى للغرزة ${lvl.minMicroMm} مم • طول الغرزة ${lvl.targetStitchLenMm} مم"
+                                } else {
+                                    "Min micro stitch ${lvl.minMicroMm}mm • Step len ${lvl.targetStitchLenMm}mm"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "الحفاظ على تسلسل الألوان منفصلة" else "Keep color stops grouped together",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = keepColorsSeparate, onCheckedChange = { keepColorsSeparate = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(wholeDesign, selectedLevel, keepColorsSeparate)
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
+                modifier = Modifier.testTag("confirm_speed_optimize_btn")
+            ) {
+                Text(if (arabicUi) "تطبيق التسريع" else "Optimize Speed")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إلغاء" else "Cancel") }
         }
     )
 }

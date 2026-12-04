@@ -49,20 +49,24 @@ import com.example.model.RectMm
 import com.example.model.ToolMode
 import com.example.ui.components.BackdropActionDialog
 import com.example.ui.components.BottomPaletteAndStatusBar
+import com.example.ui.components.CleanStitchesAndTrimsDialog
 import com.example.ui.components.ColorManagerDialog
 import com.example.ui.components.ColorObjectListDocker
 import com.example.ui.components.DocumentTabsBar
 import com.example.ui.components.EmbroideryCanvasViewport
 import com.example.ui.components.FabricAssistantDialog
 import com.example.ui.components.HoopSelectionDialog
+import com.example.ui.components.LeadInJumpDialog
 import com.example.ui.components.LeftDigitizingToolbox
 import com.example.ui.components.LetteringDialog
+import com.example.ui.components.MachineStartPathDialog
 import com.example.ui.components.MergeDesignsDialog
 import com.example.ui.components.MonogramDialog
 import com.example.ui.components.ObjectPropertiesDocker
 import com.example.ui.components.ProductionWorksheetDialog
 import com.example.ui.components.ResizeDesignDialog
 import com.example.ui.components.SavedDesignsDialog
+import com.example.ui.components.SpeedOptimizeDialog
 import com.example.ui.components.SplitDesignDialog
 import com.example.ui.components.StandardAndViewToolbar
 import com.example.ui.components.StartEndDialog
@@ -99,6 +103,10 @@ fun WilcomStudioScreen(
     var showResizeDialog by remember { mutableStateOf(false) }
     var showColorManagerDialog by remember { mutableStateOf(false) }
     var showMergeDialog by remember { mutableStateOf(false) }
+    var showMachineStartPathDialog by remember { mutableStateOf(false) }
+    var showCleanStitchesDialog by remember { mutableStateOf(false) }
+    var showLeadInJumpDialog by remember { mutableStateOf(false) }
+    var showSpeedOptimizeDialog by remember { mutableStateOf(false) }
     var thinPreselectedColorIndex by remember { mutableStateOf<Int?>(null) }
     var pendingMergePlacement by remember { mutableStateOf(StitchEngine.MergePlacement.SIDE_BY_SIDE_HORIZONTAL) }
     var pendingMergeKeepColors by remember { mutableStateOf(true) }
@@ -140,6 +148,8 @@ fun WilcomStudioScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val bytes = when (pendingExportKind) {
+                "dsb" -> viewModel.buildExportBytes(MachineFormat.DSB)
+                "emp" -> viewModel.buildExportBytes(MachineFormat.EMP)
                 "exp" -> viewModel.buildExportBytes(MachineFormat.EXP)
                 "emb" -> viewModel.buildEmbJsonBytes()
                 else -> viewModel.buildExportBytes(MachineFormat.DST)
@@ -226,6 +236,8 @@ fun WilcomStudioScreen(
         pendingExportKind = kind
         val baseName = state.activeDoc.name.substringBeforeLast(".")
         val fileName = when (kind) {
+            "dsb" -> "$baseName.dsb"
+            "emp" -> "$baseName.emp"
             "exp" -> "$baseName.exp"
             "emb" -> "$baseName.emb.json"
             else -> "$baseName.dst"
@@ -254,7 +266,9 @@ fun WilcomStudioScreen(
                 onImportFile = { importLauncher.launch(arrayOf("*/*")) },
                 onSaveDesign = { viewModel.saveCurrentDesign() },
                 onExportDst = { launchExport("dst") },
+                onExportDsb = { launchExport("dsb") },
                 onExportExp = { launchExport("exp") },
+                onExportEmp = { launchExport("emp") },
                 onExportEmb = { launchExport("emb") },
                 onShowWorksheet = { showWorksheetDialog = true },
                 onUndo = { viewModel.undo() },
@@ -264,7 +278,8 @@ fun WilcomStudioScreen(
                 onDuplicate = { viewModel.duplicateSelected() },
                 onDelete = { viewModel.deleteSelected() },
                 onSelectAll = { viewModel.selectAll() },
-                onToggleTrueView = { viewModel.updateView { it.copy(trueView = !it.trueView) } },
+                onToggleTrueView = { viewModel.updateView { it.copy(trueView = !it.trueView, clearPathsMode = false) } },
+                onToggleClearPaths = { viewModel.toggleClearPathsMode() },
                 onToggleGrid = { viewModel.updateView { it.copy(showGrid = !it.showGrid) } },
                 onToggleHoop = { viewModel.updateView { it.copy(showHoop = !it.showHoop) } },
                 onToggleNeedlePoints = { viewModel.updateView { it.copy(showNeedlePoints = !it.showNeedlePoints) } },
@@ -289,6 +304,10 @@ fun WilcomStudioScreen(
                 onShowResizeDialog = { showResizeDialog = true },
                 onShowColorManagerDialog = { showColorManagerDialog = true },
                 onShowMergeDialog = { showMergeDialog = true },
+                onShowMachineStartPathDialog = { showMachineStartPathDialog = true },
+                onShowCleanStitchesDialog = { showCleanStitchesDialog = true },
+                onShowLeadInJumpDialog = { showLeadInJumpDialog = true },
+                onShowSpeedOptimizeDialog = { showSpeedOptimizeDialog = true },
                 onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() },
                 onShowStartEndDialog = { showStartEndDialog = true },
                 onMirrorH = { viewModel.mirrorSelected(horizontal = true) },
@@ -324,11 +343,14 @@ fun WilcomStudioScreen(
                 onOpenSaved = { showSavedDialog = true },
                 onSave = { viewModel.saveCurrentDesign() },
                 onExportDst = { launchExport("dst") },
+                onExportDsb = { launchExport("dsb") },
+                onExportEmp = { launchExport("emp") },
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
                 onDuplicate = { viewModel.duplicateSelected() },
                 onDelete = { viewModel.deleteSelected() },
-                onToggleTrueView = { viewModel.updateView { it.copy(trueView = !it.trueView) } },
+                onToggleTrueView = { viewModel.updateView { it.copy(trueView = !it.trueView, clearPathsMode = false) } },
+                onToggleClearPaths = { viewModel.toggleClearPathsMode() },
                 onToggleGrid = { viewModel.updateView { it.copy(showGrid = !it.showGrid) } },
                 onToggleHoop = { viewModel.updateView { it.copy(showHoop = !it.showHoop) } },
                 onToggleSlowRedraw = { viewModel.toggleSlowRedraw() },
@@ -346,6 +368,10 @@ fun WilcomStudioScreen(
                 onShowResizeDialog = { showResizeDialog = true },
                 onShowColorManagerDialog = { showColorManagerDialog = true },
                 onShowMergeDialog = { showMergeDialog = true },
+                onShowMachineStartPathDialog = { showMachineStartPathDialog = true },
+                onShowCleanStitchesDialog = { showCleanStitchesDialog = true },
+                onShowLeadInJumpDialog = { showLeadInJumpDialog = true },
+                onShowSpeedOptimizeDialog = { showSpeedOptimizeDialog = true },
                 onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() }
             )
             HorizontalDivider()
@@ -407,6 +433,7 @@ fun WilcomStudioScreen(
                             onDeleteSelected = { viewModel.deleteSelected() },
                             onBreakApartParts = { viewModel.breakApartIntoParts() },
                             onToggleKeepLastStitch = { viewModel.toggleKeepStartEndAtLastStitch() },
+                            onPickCustomStartPoint = { pt -> viewModel.setMachineStartAtCanvasPoint(pt) },
                             onDeselectAll = { viewModel.deselectAll() }
                         )
 
@@ -550,7 +577,9 @@ fun WilcomStudioScreen(
             doc = state.activeDoc,
             arabicUi = state.arabicUi,
             onDismiss = { showWorksheetDialog = false },
-            onExportDst = { launchExport("dst") }
+            onExportDst = { launchExport("dst") },
+            onExportDsb = { launchExport("dsb") },
+            onExportEmp = { launchExport("emp") }
         )
     }
 
@@ -641,7 +670,9 @@ fun WilcomStudioScreen(
         ColorManagerDialog(
             doc = state.activeDoc,
             arabicUi = state.arabicUi,
-            onMergeColors = { srcSet, targetIdx -> viewModel.mergeColors(srcSet, targetIdx) },
+            onMergeColors = { srcSet, targetIdx, insertTrim ->
+                viewModel.mergeColors(srcSet, targetIdx, insertTrim)
+            },
             onSplitColor = { ci -> viewModel.splitColorIntoSeparateColors(ci) },
             onDeleteColor = { ci -> viewModel.deleteColor(ci) },
             onThinColor = { ci ->
@@ -703,7 +734,65 @@ fun WilcomStudioScreen(
             doc = state.activeDoc,
             arabicUi = state.arabicUi,
             onSelectMode = { mode -> viewModel.setStartEndMode(mode) },
+            onOpenMachineStartPath = { showMachineStartPathDialog = true },
             onDismiss = { showStartEndDialog = false }
+        )
+    }
+
+    if (showMachineStartPathDialog) {
+        MachineStartPathDialog(
+            doc = state.activeDoc,
+            arabicUi = state.arabicUi,
+            onApplyDirection = { dir, keepColors ->
+                viewModel.applyMachineStartDirection(dir, keepColors)
+            },
+            onPickPointOnCanvas = { keepColors ->
+                viewModel.activateCustomStartPointTool(keepColors)
+            },
+            onDismiss = { showMachineStartPathDialog = false }
+        )
+    }
+
+    if (showCleanStitchesDialog) {
+        CleanStitchesAndTrimsDialog(
+            doc = state.activeDoc,
+            hasSelection = state.selectedObjectIds.isNotEmpty(),
+            selectedObjectIds = state.selectedObjectIds,
+            arabicUi = state.arabicUi,
+            onConfirm = { wholeDesign, removeDead, minDeadMm, removeTrims, minJumpMm ->
+                viewModel.cleanDeadStitchesAndTrims(
+                    wholeDesign = wholeDesign,
+                    removeDeadStitches = removeDead,
+                    minDeadStitchMm = minDeadMm,
+                    removePhantomTrims = removeTrims,
+                    minJumpTrimMm = minJumpMm
+                )
+            },
+            onDismiss = { showCleanStitchesDialog = false }
+        )
+    }
+
+    if (showLeadInJumpDialog) {
+        LeadInJumpDialog(
+            doc = state.activeDoc,
+            arabicUi = state.arabicUi,
+            onApplyJump = { distanceCm, direction, fromHoopCenter ->
+                viewModel.applyLeadInJump(distanceCm, direction, fromHoopCenter)
+            },
+            onDismiss = { showLeadInJumpDialog = false }
+        )
+    }
+
+    if (showSpeedOptimizeDialog) {
+        SpeedOptimizeDialog(
+            doc = state.activeDoc,
+            hasSelection = state.selectedObjectIds.isNotEmpty(),
+            selectedObjectIds = state.selectedObjectIds,
+            arabicUi = state.arabicUi,
+            onConfirm = { wholeDesign, level, keepColorsSeparate ->
+                viewModel.optimizeForMachineSpeed(wholeDesign, level, keepColorsSeparate)
+            },
+            onDismiss = { showSpeedOptimizeDialog = false }
         )
     }
 
@@ -711,6 +800,10 @@ fun WilcomStudioScreen(
         ZoomPresetsDialog(
             currentZoom = state.zoom,
             arabicUi = state.arabicUi,
+            autoPathDetailOnZoom = state.view.autoPathDetailOnZoom,
+            clearPathsMode = state.view.clearPathsMode,
+            onToggleAutoPathDetail = { viewModel.setAutoPathDetailOnZoom(it) },
+            onToggleClearPaths = { viewModel.toggleClearPathsMode() },
             onSelectPercent = { pct -> viewModel.setZoomPercent(pct) },
             onZoomFit = { viewModel.zoomToFit() },
             onResetCenter = { viewModel.zoom100() },

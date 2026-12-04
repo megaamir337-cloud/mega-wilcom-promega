@@ -98,7 +98,9 @@ fun WilcomMenuBar(
     onImportFile: () -> Unit,
     onSaveDesign: () -> Unit,
     onExportDst: () -> Unit,
+    onExportDsb: () -> Unit,
     onExportExp: () -> Unit,
+    onExportEmp: () -> Unit,
     onExportEmb: () -> Unit,
     onShowWorksheet: () -> Unit,
     onUndo: () -> Unit,
@@ -109,6 +111,7 @@ fun WilcomMenuBar(
     onDelete: () -> Unit,
     onSelectAll: () -> Unit,
     onToggleTrueView: () -> Unit,
+    onToggleClearPaths: () -> Unit,
     onToggleGrid: () -> Unit,
     onToggleHoop: () -> Unit,
     onToggleNeedlePoints: () -> Unit,
@@ -126,6 +129,10 @@ fun WilcomMenuBar(
     onShowResizeDialog: () -> Unit,
     onShowColorManagerDialog: () -> Unit,
     onShowMergeDialog: () -> Unit,
+    onShowMachineStartPathDialog: () -> Unit,
+    onShowCleanStitchesDialog: () -> Unit,
+    onShowLeadInJumpDialog: () -> Unit,
+    onShowSpeedOptimizeDialog: () -> Unit,
     onStartEndAtLastStitch: () -> Unit,
     onShowStartEndDialog: () -> Unit,
     onMirrorH: () -> Unit,
@@ -161,11 +168,13 @@ fun WilcomMenuBar(
         MenuButton(label = if (ar) "ملف" else "File", tag = "menu_file") { closeAndRun ->
             DropdownMenuItem(text = { Text(if (ar) "تصميم جديد" else "New Design") }, onClick = { closeAndRun(onNewDesign) })
             DropdownMenuItem(text = { Text(if (ar) "التصاميم المحفوظة" else "Open Saved Designs") }, onClick = { closeAndRun(onOpenSaved) })
-            DropdownMenuItem(text = { Text(if (ar) "استيراد ملف DST / EMB" else "Import .DST / .EMB File") }, onClick = { closeAndRun(onImportFile) })
+            DropdownMenuItem(text = { Text(if (ar) "استيراد DST / DSB / EMP / EMB" else "Import .DST / .DSB / .EMP / .EMB") }, onClick = { closeAndRun(onImportFile) })
             DropdownMenuItem(text = { Text(if (ar) "دمج تصميمين معاً بسلاسة..." else "Merge Two Designs...") }, onClick = { closeAndRun(onShowMergeDialog) })
             DropdownMenuItem(text = { Text(if (ar) "حفظ التصميم" else "Save Design (.EMB)") }, onClick = { closeAndRun(onSaveDesign) })
             HorizontalDivider()
             DropdownMenuItem(text = { Text(if (ar) "تصدير ماكينة Tajima (.DST)" else "Export Machine File (.DST)") }, onClick = { closeAndRun(onExportDst) })
+            DropdownMenuItem(text = { Text(if (ar) "تصدير ماكينة Barudan (.DSB)" else "Export Barudan (.DSB)") }, onClick = { closeAndRun(onExportDsb) })
+            DropdownMenuItem(text = { Text(if (ar) "تصدير صيغة ويلكم الكاملة (.EMP)" else "Export Wilcom Package (.EMP)") }, onClick = { closeAndRun(onExportEmp) })
             DropdownMenuItem(text = { Text(if (ar) "تصدير Melco (.EXP)" else "Export Melco (.EXP)") }, onClick = { closeAndRun(onExportExp) })
             DropdownMenuItem(text = { Text(if (ar) "حفظ نسخة (.EMB.JSON)" else "Export Project (.EMB.JSON)") }, onClick = { closeAndRun(onExportEmb) })
             HorizontalDivider()
@@ -189,6 +198,10 @@ fun WilcomMenuBar(
             DropdownMenuItem(
                 text = { Text("${if (state.view.trueView) "✓ " else ""}${if (ar) "العرض الحقيقي TrueView" else "TrueView (T)"}") },
                 onClick = { closeAndRun(onToggleTrueView) }
+            )
+            DropdownMenuItem(
+                text = { Text("${if (state.view.clearPathsMode) "✓ " else ""}${if (ar) "مسارات وشكل واضح (فحص)" else "Clear Paths & Shape"}") },
+                onClick = { closeAndRun(onToggleClearPaths) }
             )
             DropdownMenuItem(
                 text = { Text("${if (state.view.showGrid) "✓ " else ""}${if (ar) "الشبكة" else "Show Grid"}") },
@@ -256,6 +269,22 @@ fun WilcomMenuBar(
                 onClick = { closeAndRun(onBreakApartParts) }
             )
             HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(if (ar) "تحديد بداية ومسار الماكينة (من فوق / أسفل / نقطة)..." else "Machine Start Position & Path...") },
+                onClick = { closeAndRun(onShowMachineStartPathDialog) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "تسريع التصميم للماكينة الحقيقية..." else "Machine Speed Optimizer...") },
+                onClick = { closeAndRun(onShowSpeedOptimizeDialog) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "إزالة الغرز الميتة والمقصات الوهمية..." else "Clean Dead Stitches & Phantom Trims...") },
+                onClick = { closeAndRun(onShowCleanStitchesDialog) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "إضافة جامب قبل بدء التطريز (5 سم / 10 سم)..." else "Pre-Stitch Lead-In Jump (5 cm / 10 cm)...") },
+                onClick = { closeAndRun(onShowLeadInJumpDialog) }
+            )
             DropdownMenuItem(
                 text = { Text(if (ar) "البداية والنهاية عند آخر غرزة" else "Start & End at Last Stitch") },
                 onClick = { closeAndRun(onStartEndAtLastStitch) }
@@ -413,11 +442,14 @@ fun StandardAndViewToolbar(
     onOpenSaved: () -> Unit,
     onSave: () -> Unit,
     onExportDst: () -> Unit,
+    onExportDsb: () -> Unit,
+    onExportEmp: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onToggleTrueView: () -> Unit,
+    onToggleClearPaths: () -> Unit,
     onToggleGrid: () -> Unit,
     onToggleHoop: () -> Unit,
     onToggleSlowRedraw: () -> Unit,
@@ -432,6 +464,10 @@ fun StandardAndViewToolbar(
     onShowResizeDialog: () -> Unit,
     onShowColorManagerDialog: () -> Unit,
     onShowMergeDialog: () -> Unit,
+    onShowMachineStartPathDialog: () -> Unit,
+    onShowCleanStitchesDialog: () -> Unit,
+    onShowLeadInJumpDialog: () -> Unit,
+    onShowSpeedOptimizeDialog: () -> Unit,
     onStartEndAtLastStitch: () -> Unit
 ) {
     val ar = state.arabicUi
@@ -447,6 +483,8 @@ fun StandardAndViewToolbar(
         ToolbarIconBtn(Icons.Default.FolderOpen, if (ar) "فتح" else "Open", onOpenSaved)
         ToolbarIconBtn(Icons.Default.Save, if (ar) "حفظ" else "Save", onSave)
         ToolbarChipBtn(label = if (ar) "تصدير DST" else "DST", active = false, tag = "toolbar_export_dst", onClick = onExportDst)
+        ToolbarChipBtn(label = if (ar) "DSB" else "DSB", active = false, tag = "toolbar_export_dsb", onClick = onExportDsb)
+        ToolbarChipBtn(label = if (ar) "EMP" else "EMP", active = false, tag = "toolbar_export_emp", onClick = onExportEmp)
         ToolbarDivider()
         ToolbarIconBtn(Icons.AutoMirrored.Filled.Undo, if (ar) "تراجع" else "Undo", onUndo, enabled = state.canUndo)
         ToolbarIconBtn(Icons.AutoMirrored.Filled.Redo, if (ar) "إعادة" else "Redo", onRedo, enabled = state.canRedo)
@@ -455,9 +493,15 @@ fun StandardAndViewToolbar(
         ToolbarDivider()
         ToolbarChipBtn(
             label = if (ar) "عرض ثلاثي 3D" else "TrueView",
-            active = state.view.trueView,
+            active = state.view.trueView && !state.view.clearPathsMode,
             tag = "toggle_trueview",
             onClick = onToggleTrueView
+        )
+        ToolbarChipBtn(
+            label = if (ar) "مسارات واضحة" else "Clear Paths",
+            active = state.view.clearPathsMode,
+            tag = "toolbar_clear_paths",
+            onClick = onToggleClearPaths
         )
         ToolbarIconBtn(
             icon = Icons.Default.GridOn,
@@ -519,6 +563,30 @@ fun StandardAndViewToolbar(
             active = false,
             tag = "toolbar_split_design",
             onClick = onShowSplitDesignDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "مسار البداية" else "Start Path",
+            active = state.activeTool == ToolMode.SET_MACHINE_START,
+            tag = "toolbar_machine_start_path",
+            onClick = onShowMachineStartPathDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "تسريع الماكينة" else "Speed Boost",
+            active = false,
+            tag = "toolbar_speed_optimize",
+            onClick = onShowSpeedOptimizeDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "تنظيف الغرز" else "Clean Stitches",
+            active = false,
+            tag = "toolbar_clean_stitches",
+            onClick = onShowCleanStitchesDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "جامب بداية" else "Lead Jump",
+            active = state.activeDoc.leadInJumpOffsetMm != null,
+            tag = "toolbar_lead_jump",
+            onClick = onShowLeadInJumpDialog
         )
         ToolbarChipBtn(
             label = if (ar) "بداية=آخر غرزة" else "S=E Last",

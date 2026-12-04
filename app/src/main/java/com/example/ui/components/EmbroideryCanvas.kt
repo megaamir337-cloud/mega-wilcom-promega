@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,13 +17,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
@@ -62,7 +66,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -193,6 +199,7 @@ fun EmbroideryCanvasViewport(
     onDeleteSelected: () -> Unit = {},
     onBreakApartParts: () -> Unit = {},
     onToggleKeepLastStitch: () -> Unit = {},
+    onPickCustomStartPoint: (PointMm) -> Unit = {},
     onDeselectAll: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -269,6 +276,13 @@ fun EmbroideryCanvasViewport(
 
     val colorMap = remember(doc.palette) {
         doc.palette.associate { it.index to Color(it.argb) }
+    }
+    val threadMap = remember(doc.palette) {
+        doc.palette.associateBy { it.index }
+    }
+    val slowFrameInfo = remember(doc.objects, state.slowRedraw.active, state.slowRedraw.currentStitchIndex) {
+        if (!state.slowRedraw.active) null
+        else computeSlowRedrawFrameInfo(doc.objects, state.slowRedraw.currentStitchIndex)
     }
     val cachedPaths = remember(doc.objects) {
         doc.objects.associate { obj -> obj.id to buildRenderPaths(obj.cachedStitches) }
@@ -402,6 +416,9 @@ fun EmbroideryCanvasViewport(
                                         ToolMode.TRIPLE_RUN_LINE,
                                         ToolMode.SATIN_BORDER -> {
                                             onAddDraftPoint(mm)
+                                        }
+                                        ToolMode.SET_MACHINE_START -> {
+                                            onPickCustomStartPoint(mm)
                                         }
                                         else -> Unit
                                     }
@@ -662,12 +679,28 @@ fun EmbroideryCanvasViewport(
                     val cx = canvasSize.width * 0.5f + livePanMm.x * pxPerMm
                     val cy = canvasSize.height * 0.5f + livePanMm.y * pxPerMm
                     val fabricIsDark = state.view.canvasFabric == CanvasFabric.NAVY_DENIM || state.view.canvasFabric == CanvasFabric.BLACK_TWILL
+                    val clearPathsActive = state.view.clearPathsMode
+                    val autoZoomClarity = !isGestureStreaming && state.view.autoPathDetailOnZoom && liveZoom >= 2.2f
+                    val zoomClarity = clearPathsActive || autoZoomClarity
+                    val effectiveTrueView = state.view.trueView && !clearPathsActive
+                    val effectiveNeedlePoints = !isGestureStreaming && (
+                        state.view.showNeedlePoints ||
+                            (clearPathsActive && pxPerMm >= 1.4f) ||
+                            (autoZoomClarity && liveZoom >= 3.0f)
+                        )
+                    val effectiveConnectors = state.view.showConnectors || clearPathsActive || autoZoomClarity
+                    val effectiveOutlines = state.view.showOutlines || clearPathsActive || autoZoomClarity
+                    val showDirectionArrows = !isGestureStreaming && (clearPathsActive || (autoZoomClarity && liveZoom >= 2.5f))
+                    val showSeqBadges = clearPathsActive && !isGestureStreaming && doc.objects.size <= 40
+
                     if (state.slowRedraw.active) {
                         drawSlowRedrawStitches(
                             objects = doc.objects,
                             colorMap = colorMap,
                             limitIndex = state.slowRedraw.currentStitchIndex,
-                            trueView = state.view.trueView,
+                            trueView = effectiveTrueView,
+                            arabicUi = state.arabicUi,
+                            textMeasurer = textMeasurer,
                             pxPerMm = pxPerMm,
                             originX = cx,
                             originY = cy,
@@ -675,19 +708,26 @@ fun EmbroideryCanvasViewport(
                             mmToPx = ::mmToPx
                         )
                     } else {
+                        var seqCounter = 0
                         for (obj in doc.objects) {
                             if (!obj.visible) continue
+                            seqCounter++
                             val threadColor = colorMap[obj.colorIndex] ?: Color(0xFF1D4ED8)
                             drawEmbroideryObjectCached(
                                 obj = obj,
                                 paths = cachedPaths[obj.id],
                                 color = threadColor,
-                                trueView = state.view.trueView,
+                                trueView = effectiveTrueView,
                                 fastGesture = isGestureStreaming,
                                 fabricIsDark = fabricIsDark,
-                                showNeedlePoints = state.view.showNeedlePoints && !isGestureStreaming,
-                                showConnectors = state.view.showConnectors,
-                                showOutlines = state.view.showOutlines,
+                                showNeedlePoints = effectiveNeedlePoints,
+                                showConnectors = effectiveConnectors,
+                                showOutlines = effectiveOutlines,
+                                zoomClarity = zoomClarity,
+                                liveZoom = liveZoom,
+                                showDirectionArrows = showDirectionArrows,
+                                objectOrderNumber = if (showSeqBadges) seqCounter else null,
+                                textMeasurer = textMeasurer,
                                 pxPerMm = pxPerMm,
                                 originX = cx,
                                 originY = cy,
@@ -696,8 +736,21 @@ fun EmbroideryCanvasViewport(
                         }
                     }
 
-                    // 4b. Design Start / End Markers
-                    if (state.view.showStartEndMarkers && doc.objects.any { it.visible && it.cachedStitches.isNotEmpty() }) {
+                    // 4b. Design Lead-In Jump Path + Start / End Markers
+                    val leadOffset = doc.leadInJumpOffsetMm
+                    val firstStitchPt = doc.currentFirstStitch
+                    val leadStartPt = doc.effectiveLeadInStartPoint
+                    if (leadOffset != null && firstStitchPt != null && leadStartPt != null) {
+                        drawLeadInJumpConnector(
+                            leadStartPt = leadStartPt,
+                            firstStitchPt = firstStitchPt,
+                            arabicUi = state.arabicUi,
+                            mmToPx = ::mmToPx,
+                            textMeasurer = textMeasurer
+                        )
+                    }
+
+                    if ((state.view.showStartEndMarkers || clearPathsActive) && doc.objects.any { it.visible && it.cachedStitches.isNotEmpty() }) {
                         drawStartEndMarkers(
                             startPt = doc.effectiveStartPoint,
                             endPt = doc.effectiveEndPoint,
@@ -772,6 +825,122 @@ fun EmbroideryCanvasViewport(
                     val me = state.measureEnd
                     if (ms != null && me != null) {
                         drawMeasureOverlay(ms, me, state.arabicUi, ::mmToPx, textMeasurer)
+                    }
+                }
+
+                // Live Slow Redraw Machine Status & Trim Transition HUD
+                if (state.slowRedraw.active && slowFrameInfo != null) {
+                    val ar = state.arabicUi
+                    val activeThread = threadMap[slowFrameInfo.activeColorIndex]
+                    val activeColorName = activeThread?.let { if (ar) it.nameAr else it.name }
+                        ?: (if (ar) "لون ${slowFrameInfo.activeColorIndex + 1}" else "Color ${slowFrameInfo.activeColorIndex + 1}")
+                    val swatchColor = Color(activeThread?.argb ?: 0xFF1D4ED8)
+                    val prevThread = slowFrameInfo.prevColorIndex?.let { threadMap[it] }
+                    val prevColorName = prevThread?.let { if (ar) it.nameAr else it.name }
+                        ?: slowFrameInfo.prevColorIndex?.let { if (ar) "لون ${it + 1}" else "Color ${it + 1}" }
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp, start = 12.dp, end = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.testTag("slow_redraw_status_pill"),
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            tonalElevation = 6.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .background(swatchColor, CircleShape)
+                                )
+                                Text(
+                                    text = if (ar) {
+                                        "الماكينة تشتغل: $activeColorName • ${slowFrameInfo.trimsExecuted} مقص"
+                                    } else {
+                                        "Stitching: $activeColorName • ${slowFrameInfo.trimsExecuted} trims"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (slowFrameInfo.isAtTrimTransition) {
+                            val bannerText = when {
+                                slowFrameInfo.isColorChange && prevColorName != null -> if (ar) {
+                                    "✂ انتهاء ($prevColorName) ← أخذ مقص والانتقال إلى ($activeColorName)"
+                                } else {
+                                    "✂ Finished ($prevColorName) -> Trim & Switch to ($activeColorName)"
+                                }
+                                else -> if (ar) {
+                                    "✂ الماكينة تأخذ مقص وتنتقل للجزء التالي ($activeColorName)"
+                                } else {
+                                    "✂ Machine Trimming Thread & Moving to Next Part ($activeColorName)"
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier.testTag("slow_redraw_trim_banner"),
+                                shape = RoundedCornerShape(14.dp),
+                                color = StudioAmber,
+                                tonalElevation = 8.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCut,
+                                        contentDescription = "Trim",
+                                        tint = Color(0xFF1F1600),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = bannerText,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = Color(0xFF1F1600)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (state.view.clearPathsMode || (state.view.autoPathDetailOnZoom && liveZoom >= 2.2f)) {
+                    // Subtle zoom-clarity HUD badge when Clear Paths or Auto Deep-Zoom inspection is active
+                    val ar = state.arabicUi
+                    val zoomPct = (liveZoom * 100f).roundToInt()
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                            .testTag("zoom_clarity_badge"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (state.view.clearPathsMode) {
+                            StudioCobalt.copy(alpha = 0.90f)
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                        },
+                        tonalElevation = 4.dp
+                    ) {
+                        Text(
+                            text = if (state.view.clearPathsMode) {
+                                if (ar) "مسارات وشكل واضح • $zoomPct%" else "Clear Paths Mode • $zoomPct%"
+                            } else {
+                                if (ar) "توضيح المسارات تلقائياً • $zoomPct%" else "Zoom Path Clarity • $zoomPct%"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.view.clearPathsMode) Color.White else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
                     }
                 }
 
@@ -973,6 +1142,35 @@ fun EmbroideryCanvasViewport(
                             }
                         }
                     }
+                } else if (state.activeTool == ToolMode.SET_MACHINE_START) {
+                    val ar = state.arabicUi
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .testTag("set_machine_start_floating_bar"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (ar) "اضغط على الموضع في الرسمة لبدء الماكينة منه" else "Tap design location where machine should start",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioSelectGreen,
+                                modifier = Modifier.padding(end = 10.dp)
+                            )
+                            FilledTonalButton(
+                                onClick = onCancelDraft,
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text(if (ar) "إلغاء" else "Cancel", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1084,18 +1282,32 @@ private fun DrawScope.drawEmbroideryObjectCached(
     showNeedlePoints: Boolean,
     showConnectors: Boolean,
     showOutlines: Boolean,
+    zoomClarity: Boolean = false,
+    liveZoom: Float = 1.0f,
+    showDirectionArrows: Boolean = false,
+    objectOrderNumber: Int? = null,
+    textMeasurer: TextMeasurer? = null,
     pxPerMm: Float,
     originX: Float,
     originY: Float,
     mmToPx: (PointMm) -> Offset
 ) {
+    val minVisMmX = (-24f - originX) / pxPerMm
+    val maxVisMmX = (size.width + 24f - originX) / pxPerMm
+    val minVisMmY = (-24f - originY) / pxPerMm
+    val maxVisMmY = (size.height + 24f - originY) / pxPerMm
+
     if (paths != null && obj.cachedStitches.size >= 2) {
-        val activePath = if ((fastGesture || pxPerMm < 1.9f) && paths.totalCount > 1200) {
+        val activePath = if ((fastGesture || (pxPerMm < 1.9f && !zoomClarity)) && paths.totalCount > 1200) {
             paths.lodStitchPath
         } else {
             paths.stitchPath
         }
-        val threadMm = (0.38f).coerceIn(1.35f / pxPerMm, 6.0f / pxPerMm)
+        val threadMm = if (zoomClarity) {
+            (0.22f).coerceIn(1.25f / pxPerMm, 3.4f / pxPerMm)
+        } else {
+            (0.38f).coerceIn(1.35f / pxPerMm, 6.0f / pxPerMm)
+        }
         val threadLuma = 0.299f * color.red + 0.587f * color.green + 0.114f * color.blue
         val needsContrastHalo = (!fabricIsDark && threadLuma > 0.78f) || (fabricIsDark && threadLuma < 0.22f)
 
@@ -1106,9 +1318,9 @@ private fun DrawScope.drawEmbroideryObjectCached(
             }) {
                 drawPath(
                     path = paths.jumpPath,
-                    color = Color(0xFF06B6D4).copy(alpha = 0.65f),
+                    color = Color(0xFF06B6D4).copy(alpha = if (zoomClarity) 0.85f else 0.65f),
                     style = Stroke(
-                        width = 1.1f / pxPerMm,
+                        width = (if (zoomClarity) 1.5f else 1.1f) / pxPerMm,
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f / pxPerMm, 5f / pxPerMm))
                     )
                 )
@@ -1118,7 +1330,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
         if (trueView) {
             val shadowColor = Color.Black.copy(alpha = 0.26f)
             val highlightColor = lerp(color, Color.White, 0.40f).copy(alpha = 0.50f)
-            if (!fastGesture) {
+            if (!fastGesture && !(zoomClarity && liveZoom >= 3.2f)) {
                 withTransform({
                     translate(originX + 0.8f, originY + 1.0f)
                     scale(pxPerMm, pxPerMm, Offset.Zero)
@@ -1146,7 +1358,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
                     color = color,
                     style = Stroke(width = threadMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
-                if (!fastGesture && threadMm * pxPerMm >= 2.1f && !needsContrastHalo) {
+                if (!fastGesture && threadMm * pxPerMm >= 2.1f && !needsContrastHalo && !(zoomClarity && liveZoom >= 3.2f)) {
                     drawPath(
                         path = activePath,
                         color = highlightColor,
@@ -1163,34 +1375,88 @@ private fun DrawScope.drawEmbroideryObjectCached(
                 translate(originX, originY)
                 scale(pxPerMm, pxPerMm, Offset.Zero)
             }) {
-                if (needsContrastHalo) {
+                if (needsContrastHalo || zoomClarity) {
+                    val haloColor = if (fabricIsDark) {
+                        Color.Black.copy(alpha = 0.50f)
+                    } else if (needsContrastHalo) {
+                        Color(0xFF475569).copy(alpha = 0.60f)
+                    } else {
+                        Color.White.copy(alpha = 0.55f)
+                    }
                     drawPath(
                         path = activePath,
-                        color = if (fabricIsDark) Color.White.copy(alpha = 0.45f) else Color(0xFF475569).copy(alpha = 0.55f),
-                        style = Stroke(width = 2.4f / pxPerMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = haloColor,
+                        style = Stroke(width = (if (zoomClarity) 3.0f else 2.4f) / pxPerMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                 }
                 drawPath(
                     path = activePath,
                     color = color,
-                    style = Stroke(width = 1.4f / pxPerMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = (if (zoomClarity) 1.75f else 1.4f) / pxPerMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
         }
 
+        if (showDirectionArrows) {
+            drawPathDirectionArrows(
+                stitches = obj.cachedStitches,
+                color = color,
+                fabricIsDark = fabricIsDark,
+                minVisMmX = minVisMmX,
+                maxVisMmX = maxVisMmX,
+                minVisMmY = minVisMmY,
+                maxVisMmY = maxVisMmY,
+                mmToPx = mmToPx
+            )
+        }
+
         if (showNeedlePoints) {
             val stride = if (obj.cachedStitches.size > 4000 && pxPerMm < 6f) 2 else 1
+            val outerRadius = if (liveZoom >= 5f) 2.4f else 1.8f
+            val innerRadius = if (liveZoom >= 5f) 1.25f else 0.95f
             for (idx in obj.cachedStitches.indices step stride) {
                 val s = obj.cachedStitches[idx]
+                if (s.x < minVisMmX || s.x > maxVisMmX || s.y < minVisMmY || s.y > maxVisMmY) continue
                 val p = mmToPx(PointMm(s.x, s.y))
-                drawCircle(color = Color.Black, radius = 1.8f, center = p)
-                drawCircle(color = Color.White, radius = 1.0f, center = p)
+                drawCircle(color = Color.Black, radius = outerRadius, center = p)
+                drawCircle(color = Color.White, radius = innerRadius, center = p)
+            }
+        }
+
+        if (objectOrderNumber != null && textMeasurer != null) {
+            val firstNormal = obj.cachedStitches.firstOrNull { it.kind == StitchKind.NORMAL }
+            if (firstNormal != null &&
+                firstNormal.x in minVisMmX..maxVisMmX &&
+                firstNormal.y in minVisMmY..maxVisMmY
+            ) {
+                val p = mmToPx(PointMm(firstNormal.x, firstNormal.y))
+                drawRoundRect(
+                    color = Color(0xFF0F172A).copy(alpha = 0.85f),
+                    topLeft = Offset(p.x + 4f, p.y - 16f),
+                    size = Size(24f, 14f),
+                    cornerRadius = CornerRadius(4f, 4f)
+                )
+                drawText(
+                    textMeasurer = textMeasurer,
+                    text = "#$objectOrderNumber",
+                    topLeft = Offset(p.x + 6f, p.y - 15f),
+                    style = TextStyle(
+                        color = Color.White,
+                        fontSize = 8.5.sp,
+                        fontFamily = JetBrainsMonoFontFamily
+                    )
+                )
             }
         }
     }
 
     if (showOutlines || !trueView) {
-        val outlineColor = color.copy(alpha = 0.75f)
+        val outlineColor = if (zoomClarity) {
+            lerp(color, if (fabricIsDark) Color.White else Color.Black, 0.32f).copy(alpha = 0.92f)
+        } else {
+            color.copy(alpha = 0.75f)
+        }
+        val outlineWidth = if (zoomClarity) 1.7f else 1.2f
         when (val g = obj.geometry) {
             is ObjectGeometry.ClosedShape -> {
                 if (g.points.size >= 2) {
@@ -1200,7 +1466,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
                         g.points.drop(1).forEach { val p = mmToPx(it); lineTo(p.x, p.y) }
                         close()
                     }
-                    drawPath(path, outlineColor, style = Stroke(width = 1.2f))
+                    drawPath(path, outlineColor, style = Stroke(width = outlineWidth))
                 }
             }
             is ObjectGeometry.OpenShape -> {
@@ -1210,11 +1476,85 @@ private fun DrawScope.drawEmbroideryObjectCached(
                         moveTo(p0.x, p0.y)
                         g.points.drop(1).forEach { val p = mmToPx(it); lineTo(p.x, p.y) }
                     }
-                    drawPath(path, outlineColor, style = Stroke(width = 1.2f))
+                    drawPath(path, outlineColor, style = Stroke(width = outlineWidth))
+                }
+            }
+            is ObjectGeometry.ColumnPairs -> {
+                if (g.railA.size >= 2) {
+                    val railPathA = Path().apply {
+                        val p0 = mmToPx(g.railA.first())
+                        moveTo(p0.x, p0.y)
+                        g.railA.drop(1).forEach { val p = mmToPx(it); lineTo(p.x, p.y) }
+                    }
+                    drawPath(railPathA, outlineColor, style = Stroke(width = outlineWidth))
+                }
+                if (g.railB.size >= 2) {
+                    val railPathB = Path().apply {
+                        val p0 = mmToPx(g.railB.first())
+                        moveTo(p0.x, p0.y)
+                        g.railB.drop(1).forEach { val p = mmToPx(it); lineTo(p.x, p.y) }
+                    }
+                    drawPath(railPathB, outlineColor, style = Stroke(width = outlineWidth))
                 }
             }
             else -> Unit
         }
+    }
+}
+
+private fun DrawScope.drawPathDirectionArrows(
+    stitches: List<StitchPoint>,
+    color: Color,
+    fabricIsDark: Boolean,
+    minVisMmX: Float,
+    maxVisMmX: Float,
+    minVisMmY: Float,
+    maxVisMmY: Float,
+    mmToPx: (PointMm) -> Offset
+) {
+    if (stitches.size < 4) return
+    val visibleIndices = ArrayList<Int>(24)
+    for (i in 0 until stitches.size - 1) {
+        val a = stitches[i]
+        val b = stitches[i + 1]
+        if (b.kind == StitchKind.JUMP || b.kind == StitchKind.TRIM) continue
+        if (a.x !in minVisMmX..maxVisMmX || a.y !in minVisMmY..maxVisMmY) continue
+        if (hypot(b.x - a.x, b.y - a.y) < 1.1f) continue
+        visibleIndices.add(i)
+    }
+    if (visibleIndices.isEmpty()) return
+
+    val maxArrows = 14
+    val step = max(1, visibleIndices.size / maxArrows)
+    val arrowBg = if (fabricIsDark) Color.Black.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.88f)
+    val arrowTip = lerp(color, if (fabricIsDark) Color.White else Color.Black, 0.38f)
+
+    var k = 0
+    while (k < visibleIndices.size) {
+        val idx = visibleIndices[k]
+        val a = stitches[idx]
+        val b = stitches[idx + 1]
+        val pa = mmToPx(PointMm(a.x, a.y))
+        val pb = mmToPx(PointMm(b.x, b.y))
+        val dx = pb.x - pa.x
+        val dy = pb.y - pa.y
+        val lenPx = hypot(dx, dy)
+        if (lenPx >= 10f) {
+            val ux = dx / lenPx
+            val uy = dy / lenPx
+            val nx = -uy
+            val ny = ux
+            val mx = (pa.x + pb.x) * 0.5f
+            val my = (pa.y + pb.y) * 0.5f
+            val tip = Offset(mx + ux * 5.0f, my + uy * 5.0f)
+            val leftWing = Offset(mx - ux * 3.5f + nx * 4.0f, my - uy * 3.5f + ny * 4.0f)
+            val rightWing = Offset(mx - ux * 3.5f - nx * 4.0f, my - uy * 3.5f - ny * 4.0f)
+            drawLine(arrowBg, leftWing, tip, strokeWidth = 3.2f, cap = StrokeCap.Round)
+            drawLine(arrowBg, rightWing, tip, strokeWidth = 3.2f, cap = StrokeCap.Round)
+            drawLine(arrowTip, leftWing, tip, strokeWidth = 1.7f, cap = StrokeCap.Round)
+            drawLine(arrowTip, rightWing, tip, strokeWidth = 1.7f, cap = StrokeCap.Round)
+        }
+        k += step
     }
 }
 
@@ -1295,11 +1635,113 @@ private fun DrawScope.drawStitchList(
     }
 }
 
+private data class SlowRedrawFrameInfo(
+    val activeColorIndex: Int,
+    val prevColorIndex: Int?,
+    val isAtTrimTransition: Boolean,
+    val isColorChange: Boolean,
+    val trimsExecuted: Int
+)
+
+private fun computeSlowRedrawFrameInfo(
+    objects: List<EmbroideryObject>,
+    limitIndex: Int
+): SlowRedrawFrameInfo? {
+    val visible = objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
+    if (visible.isEmpty()) return null
+
+    var consumed = 0
+    var trimsCount = 0
+    var prevObj: EmbroideryObject? = null
+    var prevExit: PointMm? = null
+
+    for (obj in visible) {
+        val stitches = obj.cachedStitches
+        val firstPt = stitches.firstOrNull()?.let { PointMm(it.x, it.y) }
+        val isColorChange = prevObj != null && prevObj.colorIndex != obj.colorIndex
+        val jumpDist = if (prevExit != null && firstPt != null) {
+            hypot(firstPt.x - prevExit.x, firstPt.y - prevExit.y)
+        } else 0f
+        val hasEntryTrim = prevObj != null && (isColorChange || obj.trimBeforeEntry || jumpDist >= 2.0f)
+
+        val nextConsumed = consumed + stitches.size
+        if (limitIndex <= nextConsumed || obj === visible.last()) {
+            val sliceCount = (limitIndex - consumed).coerceIn(0, stitches.size)
+            if (hasEntryTrim && sliceCount >= 1) trimsCount++
+            trimsCount += stitches.take(sliceCount).count { it.kind == StitchKind.TRIM }
+            val recentTrimInside = sliceCount > 0 && stitches
+                .subList((sliceCount - 4).coerceAtLeast(0), sliceCount)
+                .any { it.kind == StitchKind.TRIM }
+            val isAtTransition = (hasEntryTrim && sliceCount in 1..6) || recentTrimInside
+            return SlowRedrawFrameInfo(
+                activeColorIndex = obj.colorIndex,
+                prevColorIndex = prevObj?.colorIndex,
+                isAtTrimTransition = isAtTransition,
+                isColorChange = isColorChange,
+                trimsExecuted = trimsCount
+            )
+        }
+        if (hasEntryTrim) trimsCount++
+        trimsCount += stitches.count { it.kind == StitchKind.TRIM }
+        consumed = nextConsumed
+        prevObj = obj
+        prevExit = stitches.lastOrNull()?.let { PointMm(it.x, it.y) }
+    }
+    return null
+}
+
+private fun DrawScope.drawTrimScissorsBadge(
+    pos: Offset,
+    label: String?,
+    highlighted: Boolean,
+    textMeasurer: TextMeasurer
+) {
+    val radius = if (highlighted) 14f else 9f
+    if (highlighted) {
+        drawCircle(color = StudioAmber.copy(alpha = 0.28f), radius = 24f, center = pos)
+    }
+    drawCircle(color = StudioAmber, radius = radius, center = pos)
+    drawCircle(color = Color(0xFF1F1600), radius = radius, center = pos, style = Stroke(width = 2f))
+    // Minimal crisp X scissor blades inside badge
+    val r = radius * 0.48f
+    drawLine(Color(0xFF1F1600), Offset(pos.x - r, pos.y - r), Offset(pos.x + r, pos.y + r), strokeWidth = 2f)
+    drawLine(Color(0xFF1F1600), Offset(pos.x - r, pos.y + r), Offset(pos.x + r, pos.y - r), strokeWidth = 2f)
+
+    if (label != null) {
+        val measured = textMeasurer.measure(
+            text = label,
+            style = TextStyle(color = Color(0xFF1F1600), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        )
+        val padH = 6f
+        val padV = 3f
+        val bx = pos.x - measured.size.width * 0.5f - padH
+        val by = pos.y - radius - measured.size.height - 8f - padV * 2f
+        val bw = measured.size.width + padH * 2f
+        val bh = measured.size.height + padV * 2f
+        drawRoundRect(
+            color = StudioAmber.copy(alpha = 0.96f),
+            topLeft = Offset(bx, by),
+            size = Size(bw, bh),
+            cornerRadius = CornerRadius(6f, 6f)
+        )
+        drawRoundRect(
+            color = Color(0xFF1F1600).copy(alpha = 0.65f),
+            topLeft = Offset(bx, by),
+            size = Size(bw, bh),
+            cornerRadius = CornerRadius(6f, 6f),
+            style = Stroke(width = 1.2f)
+        )
+        drawText(measured, topLeft = Offset(bx + padH, by + padV))
+    }
+}
+
 private fun DrawScope.drawSlowRedrawStitches(
     objects: List<EmbroideryObject>,
     colorMap: Map<Int, Color>,
     limitIndex: Int,
     trueView: Boolean,
+    arabicUi: Boolean,
+    textMeasurer: TextMeasurer,
     pxPerMm: Float,
     originX: Float,
     originY: Float,
@@ -1308,15 +1750,64 @@ private fun DrawScope.drawSlowRedrawStitches(
 ) {
     var consumed = 0
     var activeNeedleMm: PointMm? = null
+    var prevObj: EmbroideryObject? = null
+    var prevExitMm: PointMm? = null
 
     for (obj in objects) {
         if (!obj.visible) continue
         val stitches = obj.cachedStitches
         if (stitches.isEmpty()) continue
-        val color = colorMap[obj.colorIndex] ?: Color(0xFF1D4ED8)
         if (consumed >= limitIndex) break
+
+        val color = colorMap[obj.colorIndex] ?: Color(0xFF1D4ED8)
         val sliceCount = min(stitches.size, limitIndex - consumed)
         val sub = stitches.subList(0, sliceCount)
+
+        // Show Scissors Trim & Jump Transfer arrow whenever switching colors or crossing a trimmed jump boundary
+        val pExit = prevExitMm
+        val pPrev = prevObj
+        val firstPt = stitches.firstOrNull()?.let { PointMm(it.x, it.y) }
+        if (pPrev != null && pExit != null && firstPt != null) {
+            val isColorSwitch = pPrev.colorIndex != obj.colorIndex
+            val jumpDist = hypot(firstPt.x - pExit.x, firstPt.y - pExit.y)
+            val hasTrim = isColorSwitch || obj.trimBeforeEntry || jumpDist >= 2.0f
+            if (hasTrim) {
+                val pStart = mmToPx(pExit)
+                val pEnd = mmToPx(firstPt)
+                val justCrossed = sliceCount in 1..6
+                if (jumpDist >= 0.4f) {
+                    drawLine(
+                        color = if (justCrossed) StudioAmber else Color(0xFF06B6D4).copy(alpha = 0.85f),
+                        start = pStart,
+                        end = pEnd,
+                        strokeWidth = if (justCrossed) 3.0f else 1.8f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
+                    )
+                    // Destination arrow
+                    val ang = atan2(pEnd.y - pStart.y, pEnd.x - pStart.x)
+                    val arrowLen = if (justCrossed) 12f else 8f
+                    drawLine(
+                        color = if (justCrossed) StudioAmber else Color(0xFF06B6D4),
+                        start = pEnd,
+                        end = Offset(pEnd.x - arrowLen * cos(ang - 0.5f), pEnd.y - arrowLen * sin(ang - 0.5f)),
+                        strokeWidth = 2.2f
+                    )
+                    drawLine(
+                        color = if (justCrossed) StudioAmber else Color(0xFF06B6D4),
+                        start = pEnd,
+                        end = Offset(pEnd.x - arrowLen * cos(ang + 0.5f), pEnd.y - arrowLen * sin(ang + 0.5f)),
+                        strokeWidth = 2.2f
+                    )
+                }
+                val label = when {
+                    justCrossed && isColorSwitch -> if (arabicUi) "✂ مقص وتغيير لون" else "✂ Trim & Color"
+                    justCrossed -> if (arabicUi) "✂ أخذ مقص وانتقال" else "✂ Trim & Move"
+                    else -> null
+                }
+                drawTrimScissorsBadge(pStart, label = label, highlighted = justCrossed, textMeasurer = textMeasurer)
+            }
+        }
+
         val paths = buildRenderPaths(sub)
         drawEmbroideryObjectCached(
             obj = obj,
@@ -1333,7 +1824,24 @@ private fun DrawScope.drawSlowRedrawStitches(
             originY = originY,
             mmToPx = mmToPx
         )
+
+        // Internal explicit TRIM commands inside an object
+        for (i in sub.indices) {
+            if (sub[i].kind == StitchKind.TRIM) {
+                val trimPos = mmToPx(PointMm(sub[i].x, sub[i].y))
+                val nearHead = (sliceCount - i) <= 4
+                drawTrimScissorsBadge(
+                    pos = trimPos,
+                    label = if (nearHead) (if (arabicUi) "✂ مقص" else "✂ Trim") else null,
+                    highlighted = nearHead,
+                    textMeasurer = textMeasurer
+                )
+            }
+        }
+
         activeNeedleMm = PointMm(sub.last().x, sub.last().y)
+        prevExitMm = activeNeedleMm
+        prevObj = obj
         consumed += stitches.size
     }
 
@@ -1344,6 +1852,74 @@ private fun DrawScope.drawSlowRedrawStitches(
         drawLine(StudioHoopRed, Offset(np.x - 16f, np.y), Offset(np.x + 16f, np.y), strokeWidth = 1.5f)
         drawLine(StudioHoopRed, Offset(np.x, np.y - 16f), Offset(np.x, np.y + 16f), strokeWidth = 1.5f)
     }
+}
+
+private fun DrawScope.drawLeadInJumpConnector(
+    leadStartPt: PointMm,
+    firstStitchPt: PointMm,
+    arabicUi: Boolean,
+    mmToPx: (PointMm) -> Offset,
+    textMeasurer: TextMeasurer
+) {
+    val distMm = hypot(firstStitchPt.x - leadStartPt.x, firstStitchPt.y - leadStartPt.y)
+    if (distMm < 0.5f) return
+
+    val pStart = mmToPx(leadStartPt)
+    val pEnd = mmToPx(firstStitchPt)
+    val dx = pEnd.x - pStart.x
+    val dy = pEnd.y - pStart.y
+    val lenPx = hypot(dx, dy)
+    if (lenPx < 2f) return
+
+    val jumpColor = Color(0xFF06B6D4)
+    drawLine(
+        color = Color.White.copy(alpha = 0.72f),
+        start = pStart,
+        end = pEnd,
+        strokeWidth = 4.2f,
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 7f))
+    )
+    drawLine(
+        color = jumpColor,
+        start = pStart,
+        end = pEnd,
+        strokeWidth = 2.4f,
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 7f))
+    )
+
+    // Entry arrowhead entering the first stitch
+    val ux = dx / lenPx
+    val uy = dy / lenPx
+    val nx = -uy
+    val ny = ux
+    val tip = Offset(pEnd.x - ux * 2f, pEnd.y - uy * 2f)
+    val w1 = Offset(tip.x - ux * 11f + nx * 6.5f, tip.y - uy * 11f + ny * 6.5f)
+    val w2 = Offset(tip.x - ux * 11f - nx * 6.5f, tip.y - uy * 11f - ny * 6.5f)
+    drawLine(jumpColor, w1, tip, strokeWidth = 2.6f, cap = StrokeCap.Round)
+    drawLine(jumpColor, w2, tip, strokeWidth = 2.6f, cap = StrokeCap.Round)
+    drawCircle(color = jumpColor, radius = 4.5f, center = pEnd)
+
+    // Distance pill label in cm & mm
+    val cmVal = distMm / 10f
+    val label = if (arabicUi) {
+        "جامب بداية %.1f سم (%d مم)".format(cmVal, distMm.roundToInt())
+    } else {
+        "Lead Jump %.1f cm (%d mm)".format(cmVal, distMm.roundToInt())
+    }
+    val midX = (pStart.x + pEnd.x) * 0.5f + 8f
+    val midY = (pStart.y + pEnd.y) * 0.5f - 10f
+    drawRoundRect(
+        color = Color(0xFF0F172A).copy(alpha = 0.88f),
+        topLeft = Offset(midX - 4f, midY - 3f),
+        size = Size(if (arabicUi) 136f else 128f, 19f),
+        cornerRadius = CornerRadius(5f, 5f)
+    )
+    drawText(
+        textMeasurer = textMeasurer,
+        text = label,
+        topLeft = Offset(midX, midY - 1f),
+        style = TextStyle(color = Color(0xFF67E8F9), fontSize = 9.sp, fontFamily = JetBrainsMonoFontFamily)
+    )
 }
 
 private fun DrawScope.drawStartEndMarkers(

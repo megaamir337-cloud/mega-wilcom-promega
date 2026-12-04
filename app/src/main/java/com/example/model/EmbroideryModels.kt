@@ -76,7 +76,8 @@ enum class ToolMode(val label: String, val labelAr: String, val shortcut: String
     LETTERING("Lettering", "كتابة", "L"),
     MONOGRAM("Monogram", "مونوجرام", "M"),
     ZOOM("Zoom", "زوم", "Z"),
-    PAN_MEASURE("Pan / Ruler", "تحريك / قياس", "P")
+    PAN_MEASURE("Pan / Ruler", "تحريك / قياس", "P"),
+    SET_MACHINE_START("Start Path", "بداية الماكينة", "B")
 }
 
 enum class CanvasFabric(val label: String, val labelAr: String, val colorHex: Long, val gridAlpha: Float) {
@@ -89,13 +90,36 @@ enum class CanvasFabric(val label: String, val labelAr: String, val colorHex: Lo
 
 enum class MachineFormat(val ext: String, val label: String, val labelAr: String) {
     DST("dst", "Tajima (.DST)", "تاجيما (.DST)"),
-    EXP("exp", "Melco (.EXP)", "ميلكو (.EXP)")
+    DSB("dsb", "Barudan (.DSB)", "بارودان (.DSB)"),
+    EXP("exp", "Melco (.EXP)", "ميلكو (.EXP)"),
+    EMP("emp", "Wilcom Package (.EMP)", "صيغة ويلكم (.EMP)")
 }
 
 enum class StartEndMode(val label: String, val labelAr: String) {
     AUTO_FIRST_LAST("Auto (First -> Last)", "تلقائي (أول ← آخر غرزة)"),
     CENTER_HOOP("Hoop Center (0, 0)", "مركز الطارة (0, 0)"),
     AT_LAST_STITCH("Start & End at Last Stitch", "البداية والنهاية عند آخر غرزة")
+}
+
+enum class MachineStartDirection(val label: String, val labelAr: String) {
+    TOP_TO_BOTTOM("From Top -> Down", "من فوق ← لأسفل (أعلى الرسمة)"),
+    BOTTOM_TO_TOP("From Bottom -> Up", "من أسفل ← لفوق (أسفل الرسمة)"),
+    RIGHT_TO_LEFT("From Right -> Left", "من اليمين ← لليسار"),
+    LEFT_TO_RIGHT("From Left -> Right", "من اليسار ← لليمين"),
+    CENTER_OUT("From Center Outward", "من المنتصف ← للخارج"),
+    REVERSE_SEQUENCE("Reverse Path (End -> Start)", "عكس المسار الحالي (من النهاية للبداية)")
+}
+
+enum class LeadInJumpDirection(
+    val label: String,
+    val labelAr: String,
+    val offsetXSign: Float,
+    val offsetYSign: Float
+) {
+    FROM_TOP("Start Above -> Jump Down", "من أعلى التصميم ← ينزل ويبدأ التطريز", 0f, -1f),
+    FROM_BOTTOM("Start Below -> Jump Up", "من أسفل التصميم ← يصعد ويبدأ التطريز", 0f, 1f),
+    FROM_LEFT("Start Left -> Jump Right", "من يسار التصميم ← يتجه لليمين ويبدأ", -1f, 0f),
+    FROM_RIGHT("Start Right -> Jump Left", "من يمين التصميم ← يتجه لليسار ويبدأ", 1f, 0f)
 }
 
 data class HoopSpec(
@@ -158,7 +182,9 @@ data class StitchParams(
     val underlayInsetMm: Float = 0.8f,
     val satinAutoSplit: Boolean = true,
     val satinMaxWidthMm: Float = 7.0f,
-    val borderWidthMm: Float = 2.6f
+    val borderWidthMm: Float = 2.6f,
+    val reverseStitchPath: Boolean = false,
+    val minDeadStitchMm: Float = 0.0f
 )
 
 data class RectMm(
@@ -186,6 +212,7 @@ data class EmbroideryObject(
     val visible: Boolean = true,
     val locked: Boolean = false,
     val groupId: String? = null,
+    val trimBeforeEntry: Boolean = false,
     val cachedStitches: List<StitchPoint> = emptyList()
 ) {
     val stitchCount: Int get() = cachedStitches.count { it.kind == StitchKind.NORMAL }
@@ -201,6 +228,7 @@ data class DesignDocument(
     val startEndMode: StartEndMode = StartEndMode.AUTO_FIRST_LAST,
     val startAnchor: PointMm? = null,
     val endAnchor: PointMm? = null,
+    val leadInJumpOffsetMm: PointMm? = null,
     val updatedAt: Long = System.currentTimeMillis(),
     val isDirty: Boolean = false
 ) {
@@ -221,6 +249,14 @@ data class DesignDocument(
             return stops
         }
 
+    val currentFirstStitch: PointMm?
+        get() {
+            val firstObj = objects.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() } ?: return null
+            val firstPt = firstObj.cachedStitches.firstOrNull { it.kind == StitchKind.NORMAL }
+                ?: firstObj.cachedStitches.first()
+            return PointMm(firstPt.x, firstPt.y)
+        }
+
     val currentLastStitch: PointMm?
         get() {
             val lastObj = objects.lastOrNull { it.visible && it.cachedStitches.isNotEmpty() } ?: return null
@@ -229,9 +265,17 @@ data class DesignDocument(
             return PointMm(lastPt.x, lastPt.y)
         }
 
+    val effectiveLeadInStartPoint: PointMm?
+        get() {
+            val offset = leadInJumpOffsetMm ?: return null
+            val entry = currentFirstStitch ?: return null
+            return PointMm(entry.x + offset.x, entry.y + offset.y)
+        }
+
     val effectiveStartPoint: PointMm?
-        get() = when (startEndMode) {
-            StartEndMode.AT_LAST_STITCH -> currentLastStitch ?: startAnchor
+        get() = when {
+            leadInJumpOffsetMm != null -> effectiveLeadInStartPoint
+            startEndMode == StartEndMode.AT_LAST_STITCH -> currentLastStitch ?: startAnchor
             else -> startAnchor
                 ?: objects.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() }?.let {
                     it.entryPoint ?: it.cachedStitches.first().let { s -> PointMm(s.x, s.y) }
@@ -247,10 +291,57 @@ data class DesignDocument(
                 }
         }
 
+    fun buildLeadInJumpPoints(): List<StitchPoint> {
+        val offset = leadInJumpOffsetMm ?: return emptyList()
+        val firstObj = objects.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() } ?: return emptyList()
+        val firstBody = firstObj.cachedStitches.firstOrNull { it.kind == StitchKind.NORMAL }
+            ?: firstObj.cachedStitches.first()
+        val dist = kotlin.math.hypot(offset.x.toDouble(), offset.y.toDouble()).toFloat()
+        if (dist < 0.5f) return emptyList()
+
+        val leadStart = PointMm(firstBody.x + offset.x, firstBody.y + offset.y)
+        val firstColor = firstBody.colorIndex
+        val stepMm = 10.0f
+        val steps = kotlin.math.ceil((dist / stepMm).toDouble()).toInt().coerceAtLeast(1)
+        val jumpList = mutableListOf<StitchPoint>()
+        jumpList.add(StitchPoint(leadStart.x, leadStart.y, StitchKind.JUMP, firstColor))
+        for (i in 1..steps) {
+            val t = i.toFloat() / steps.toFloat()
+            val x = leadStart.x + (firstBody.x - leadStart.x) * t
+            val y = leadStart.y + (firstBody.y - leadStart.y) * t
+            jumpList.add(StitchPoint(x, y, StitchKind.JUMP, firstColor))
+        }
+        return jumpList
+    }
+
     fun buildMachineStitches(): List<StitchPoint> {
         val visibleObjs = objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
         if (visibleObjs.isEmpty()) return emptyList()
-        val body = visibleObjs.flatMap { it.cachedStitches }
+        val body = mutableListOf<StitchPoint>()
+        for ((idx, obj) in visibleObjs.withIndex()) {
+            if (idx > 0 && obj.trimBeforeEntry) {
+                val prevExit = body.lastOrNull()
+                if (prevExit != null) {
+                    body.add(StitchPoint(prevExit.x, prevExit.y, StitchKind.TRIM, obj.colorIndex))
+                }
+            }
+            body.addAll(obj.cachedStitches)
+        }
+        val leadInJumps = buildLeadInJumpPoints()
+        if (leadInJumps.isNotEmpty()) {
+            val out = mutableListOf<StitchPoint>()
+            out.addAll(leadInJumps)
+            out.addAll(body)
+            val end = if (startEndMode == StartEndMode.AT_LAST_STITCH) currentLastStitch ?: endAnchor else endAnchor
+            if (end != null) {
+                val lastBody = body.last()
+                if (lastBody.x != end.x || lastBody.y != end.y) {
+                    out.add(StitchPoint(end.x, end.y, StitchKind.JUMP, lastBody.colorIndex))
+                }
+            }
+            return out
+        }
+
         val start = if (startEndMode == StartEndMode.AT_LAST_STITCH) currentLastStitch ?: startAnchor else startAnchor
         val end = if (startEndMode == StartEndMode.AT_LAST_STITCH) currentLastStitch ?: endAnchor else endAnchor
         if (start == null && end == null) return body

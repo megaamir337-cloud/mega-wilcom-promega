@@ -18,7 +18,9 @@ import com.example.model.DesignDocument
 import com.example.model.EmbroideryObject
 import com.example.model.LetteringCurve
 import com.example.model.LetteringFontStyle
+import com.example.model.LeadInJumpDirection
 import com.example.model.MachineFormat
+import com.example.model.MachineStartDirection
 import com.example.model.ObjectGeometry
 import com.example.model.PointMm
 import com.example.model.RectMm
@@ -50,6 +52,8 @@ import kotlin.math.min
 
 data class ViewSettings(
     val trueView: Boolean = true,
+    val clearPathsMode: Boolean = false,
+    val autoPathDetailOnZoom: Boolean = true,
     val showGrid: Boolean = true,
     val showHoop: Boolean = true,
     val showRulers: Boolean = true,
@@ -126,6 +130,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     private var viewportHeightPx: Float = 800f
     private var lastBasePxPerMm: Float = 3.2f
     private var hasAutoFittedFirstViewport = false
+    private var customStartKeepColorGrouping: Boolean = true
 
     private fun pushUndo(doc: DesignDocument) {
         val stack = undoStacks.getOrPut(doc.id) { ArrayDeque() }
@@ -355,7 +360,12 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     fun cancelDraft() {
         _uiState.update {
-            it.copy(draftPoints = emptyList(), draftColumnPairs = emptyList(), pendingLeftPoint = null)
+            it.copy(
+                activeTool = if (it.activeTool == ToolMode.SET_MACHINE_START) ToolMode.SELECT else it.activeTool,
+                draftPoints = emptyList(),
+                draftColumnPairs = emptyList(),
+                pendingLeftPoint = null
+            )
         }
     }
 
@@ -975,6 +985,38 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(view = transform(it.view)) }
     }
 
+    fun toggleClearPathsMode() {
+        val ar = _uiState.value.arabicUi
+        _uiState.update { state ->
+            val next = !state.view.clearPathsMode
+            state.copy(
+                view = state.view.copy(clearPathsMode = next),
+                statusMessage = if (next) {
+                    if (ar) "تم تفعيل وضع المسارات والشكل الواضح (الخطوط، الاتجاه، ونقاط الإبرة)"
+                    else "Clear Paths & Shape Inspection mode ON"
+                } else {
+                    if (ar) "تم العودة للعرض العادي" else "Standard view restored"
+                }
+            )
+        }
+    }
+
+    fun setAutoPathDetailOnZoom(enabled: Boolean) {
+        val ar = _uiState.value.arabicUi
+        _uiState.update { state ->
+            state.copy(
+                view = state.view.copy(autoPathDetailOnZoom = enabled),
+                statusMessage = if (enabled) {
+                    if (ar) "توضيح المسارات ونقاط الإبرة تلقائياً عند الزوم: مفعّل"
+                    else "Auto Zoom Path Detail: ON"
+                } else {
+                    if (ar) "توضيح المسارات تلقائياً عند الزوم: متوقف"
+                    else "Auto Zoom Path Detail: OFF"
+                }
+            )
+        }
+    }
+
     fun updateDockers(transform: (DockerVisibility) -> DockerVisibility) {
         _uiState.update { it.copy(dockers = transform(it.dockers)) }
     }
@@ -1191,16 +1233,32 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun mergeColors(sourceColorIndices: Set<Int>, targetColorIndex: Int) {
+    fun mergeColors(
+        sourceColorIndices: Set<Int>,
+        targetColorIndex: Int,
+        insertTrimBetweenParts: Boolean = true
+    ) {
         val doc = _uiState.value.activeDoc
         val ar = _uiState.value.arabicUi
-        updateActiveDoc { StitchEngine.mergeColorsInDoc(it, sourceColorIndices, targetColorIndex) }
+        updateActiveDoc {
+            StitchEngine.mergeColorsInDoc(
+                doc = it,
+                sourceColorIndices = sourceColorIndices,
+                targetColorIndex = targetColorIndex,
+                insertTrimBetweenParts = insertTrimBetweenParts
+            )
+        }
         val targetThread = doc.palette.firstOrNull { it.index == targetColorIndex }
         val label = targetThread?.let { if (ar) it.nameAr else it.name } ?: "#${targetColorIndex + 1}"
         _uiState.update {
             it.copy(
                 activeColorIndex = targetColorIndex,
-                statusMessage = if (ar) "تم دمج الألوان المحددة في اللون ($label)" else "Merged colors into $label"
+                view = it.view.copy(showConnectors = if (insertTrimBetweenParts) true else it.view.showConnectors),
+                statusMessage = if (insertTrimBetweenParts) {
+                    if (ar) "تم دمج الألوان في ($label) مع تفعيل أخذ مقص (✂) عند الانتقال" else "Merged colors into $label with Trim (✂) between parts"
+                } else {
+                    if (ar) "تم دمج الألوان المحددة في اللون ($label)" else "Merged colors into $label"
+                }
             )
         }
     }
@@ -1456,12 +1514,246 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         setStartEndMode(next)
     }
 
+    fun applyMachineStartDirection(
+        direction: MachineStartDirection,
+        keepColorGrouping: Boolean = true
+    ) {
+        val snapshot = _uiState.value.activeDoc
+        val ar = _uiState.value.arabicUi
+        if (snapshot.objects.isEmpty()) return
+        viewModelScope.launch(Dispatchers.Default) {
+            val reordered = StitchEngine.reorderMachinePath(
+                doc = snapshot,
+                direction = direction,
+                customStartPoint = null,
+                keepColorGrouping = keepColorGrouping,
+                arabicUi = ar
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { reordered }
+                val firstPt = _uiState.value.activeDoc.effectiveStartPoint
+                val coordText = if (firstPt != null) "%.1f, %.1f".format(firstPt.x, firstPt.y) else "0.0, 0.0"
+                _uiState.update {
+                    it.copy(
+                        selectedObjectIds = emptySet(),
+                        view = it.view.copy(showStartEndMarkers = true),
+                        statusMessage = if (ar) {
+                            "تم ضبط مسار الماكينة (${direction.labelAr}) • البداية ($coordText)"
+                        } else {
+                            "Machine path: ${direction.label} • Start ($coordText)"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun activateCustomStartPointTool(keepColorGrouping: Boolean = true) {
+        customStartKeepColorGrouping = keepColorGrouping
+        val ar = _uiState.value.arabicUi
+        _uiState.update {
+            it.copy(
+                activeTool = ToolMode.SET_MACHINE_START,
+                view = it.view.copy(showStartEndMarkers = true),
+                statusMessage = if (ar) {
+                    "اضغط على الموضع المطلوب في الرسمة لبدء شغل الماكينة منه"
+                } else {
+                    "Tap anywhere on the design to set where the machine starts"
+                }
+            )
+        }
+    }
+
+    fun setMachineStartAtCanvasPoint(pointMm: PointMm) {
+        val snapshot = _uiState.value.activeDoc
+        val ar = _uiState.value.arabicUi
+        if (snapshot.objects.isEmpty()) {
+            selectTool(ToolMode.SELECT)
+            return
+        }
+        val keepColors = customStartKeepColorGrouping
+        viewModelScope.launch(Dispatchers.Default) {
+            val reordered = StitchEngine.reorderMachinePath(
+                doc = snapshot,
+                direction = null,
+                customStartPoint = pointMm,
+                keepColorGrouping = keepColors,
+                arabicUi = ar
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { reordered }
+                val firstObj = _uiState.value.activeDoc.objects.firstOrNull()
+                val firstPt = _uiState.value.activeDoc.effectiveStartPoint
+                val coordText = if (firstPt != null) "%.1f, %.1f".format(firstPt.x, firstPt.y) else "%.1f, %.1f".format(pointMm.x, pointMm.y)
+                _uiState.update {
+                    it.copy(
+                        activeTool = ToolMode.SELECT,
+                        selectedObjectIds = firstObj?.let { o -> setOf(o.id) } ?: emptySet(),
+                        view = it.view.copy(showStartEndMarkers = true),
+                        statusMessage = if (ar) {
+                            "ستبدأ الماكينة الشغل من النقطة ($coordText)"
+                        } else {
+                            "Machine will start stitching near ($coordText)"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun cleanDeadStitchesAndTrims(
+        wholeDesign: Boolean,
+        removeDeadStitches: Boolean,
+        minDeadStitchMm: Float,
+        removePhantomTrims: Boolean,
+        minJumpTrimMm: Float
+    ) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign) emptySet() else snapshot.selectedObjectIds
+        viewModelScope.launch(Dispatchers.Default) {
+            val stats = StitchEngine.cleanDeadStitchesAndPhantomTrims(
+                doc = snapshot.activeDoc,
+                targetIds = targetIds,
+                removeDeadStitches = removeDeadStitches,
+                minDeadStitchMm = minDeadStitchMm,
+                removePhantomTrims = removePhantomTrims,
+                minJumpTrimMm = minJumpTrimMm
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { stats.doc }
+                val totalTrimsRemoved = stats.removedPhantomTrims + stats.removedMicroJumps
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (stats.totalRemoved > 0) {
+                            if (ar) {
+                                "تم التنظيف: إزالة ${stats.removedDeadStitches} غرزة ميتة • $totalTrimsRemoved مقص ونطة وهمية"
+                            } else {
+                                "Cleaned: removed ${stats.removedDeadStitches} dead stitches • $totalTrimsRemoved phantom trims/jumps"
+                            }
+                        } else {
+                            if (ar) {
+                                "التصميم نظيف بالفعل ولا توجد غرز ميتة أو مقصات وهمية"
+                            } else {
+                                "Design is already clean — no dead stitches or phantom trims found"
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyLeadInJump(
+        distanceCm: Float,
+        direction: LeadInJumpDirection = LeadInJumpDirection.FROM_TOP,
+        fromHoopCenter: Boolean = false
+    ) {
+        val ar = _uiState.value.arabicUi
+        updateActiveDoc { doc ->
+            StitchEngine.applyLeadInJump(
+                doc = doc,
+                distanceCm = distanceCm,
+                direction = direction,
+                fromHoopCenter = fromHoopCenter
+            )
+        }
+        val activeOffset = _uiState.value.activeDoc.leadInJumpOffsetMm
+        _uiState.update {
+            it.copy(
+                view = it.view.copy(
+                    showStartEndMarkers = true,
+                    showConnectors = if (activeOffset != null) true else it.view.showConnectors
+                ),
+                statusMessage = when {
+                    activeOffset == null -> if (ar) {
+                        "تم إلغاء جامب البداية — يبدأ التطريز مباشرة"
+                    } else {
+                        "Lead-in jump cleared"
+                    }
+                    fromHoopCenter -> {
+                        val distMm = kotlin.math.hypot(activeOffset.x, activeOffset.y)
+                        val cmStr = "%.1f".format(distMm / 10f)
+                        if (ar) {
+                            "جامب بداية من مركز الطارة ($cmStr سم / ${distMm.toInt()} مم) ثم يبدأ التطريز"
+                        } else {
+                            "Lead-in jump from hoop center ($cmStr cm / ${distMm.toInt()} mm) before stitching"
+                        }
+                    }
+                    else -> {
+                        val cmStr = "%.1f".format(distanceCm)
+                        val mmInt = (distanceCm * 10f).toInt()
+                        if (ar) {
+                            "تم إضافة جامب بداية $cmStr سم ($mmInt مم) قبل بدء التطريز"
+                        } else {
+                            "Added $cmStr cm ($mmInt mm) lead-in jump before stitching starts"
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    fun optimizeForMachineSpeed(
+        wholeDesign: Boolean,
+        level: StitchEngine.SpeedOptimizeLevel,
+        keepColorsSeparate: Boolean
+    ) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign) emptySet() else snapshot.selectedObjectIds
+        viewModelScope.launch(Dispatchers.Default) {
+            val stats = StitchEngine.optimizeDesignForMachineSpeed(
+                doc = snapshot.activeDoc,
+                level = level,
+                targetIds = targetIds,
+                keepColorsSeparate = keepColorsSeparate
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { stats.doc }
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) {
+                            "تسريع الماكينة (${stats.timeSavedPercent}% أسرع): وفرّت ${stats.stitchesSaved} غرزة • الزمن ${stats.after.estimatedSeconds}ث بدلاً من ${stats.before.estimatedSeconds}ث"
+                        } else {
+                            "Machine speed optimized (${stats.timeSavedPercent}% faster): saved ${stats.stitchesSaved} st • ${stats.after.estimatedSeconds}s vs ${stats.before.estimatedSeconds}s"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     fun buildExportBytes(format: MachineFormat): ByteArray {
         val doc = _uiState.value.activeDoc
         val stitches = doc.buildMachineStitches()
+        val hasLeadJumpOrigin = doc.leadInJumpOffsetMm != null
         return when (format) {
-            MachineFormat.DST -> DstCodec.encodeDst(doc.name, stitches, doc.colorStops)
-            MachineFormat.EXP -> DstCodec.encodeExp(stitches)
+            MachineFormat.DST -> DstCodec.encodeDst(
+                designName = doc.name,
+                stitches = stitches,
+                colorStops = doc.colorStops,
+                startAtFirstPoint = hasLeadJumpOrigin
+            )
+            MachineFormat.DSB -> DstCodec.encodeDsb(
+                designName = doc.name,
+                stitches = stitches,
+                colorStops = doc.colorStops,
+                startAtFirstPoint = hasLeadJumpOrigin
+            )
+            MachineFormat.EXP -> DstCodec.encodeExp(
+                stitches = stitches,
+                startAtFirstPoint = hasLeadJumpOrigin
+            )
+            MachineFormat.EMP -> DstCodec.encodeEmp(
+                designName = doc.name,
+                stitches = stitches,
+                colorStops = doc.colorStops,
+                widthMm = doc.bounds.width,
+                heightMm = doc.bounds.height,
+                designJson = DesignSerializer.toJson(doc),
+                startAtFirstPoint = hasLeadJumpOrigin
+            )
         }
     }
 
@@ -1469,54 +1761,82 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         return DesignSerializer.toJson(_uiState.value.activeDoc).toByteArray(Charsets.UTF_8)
     }
 
+    private fun buildDocumentFromDecodedParts(
+        fileName: String,
+        parts: List<DstCodec.DstDecodedPart>,
+        formatTag: String
+    ): DesignDocument? {
+        if (parts.isEmpty()) return null
+        var prevColor = parts.first().colorBlockIndex
+        val rawObjs = parts.mapIndexed { idx, part ->
+            val trimEntry = idx > 0 && part.colorBlockIndex != prevColor
+            prevColor = part.colorBlockIndex
+            StitchEngine.regenerate(
+                EmbroideryObject(
+                    id = UUID.randomUUID().toString(),
+                    name = "$formatTag جزء ${idx + 1}",
+                    toolLabel = "Imported $formatTag",
+                    colorIndex = ThreadCatalog.importColorIndex(part.colorBlockIndex),
+                    geometry = ObjectGeometry.RawStitchBlock(part.stitches),
+                    params = StitchParams(stitchType = StitchType.RUN),
+                    trimBeforeEntry = trimEntry
+                )
+            )
+        }
+        val rawDoc = DesignDocument(
+            id = UUID.randomUUID().toString(),
+            name = fileName,
+            objects = rawObjs,
+            palette = ThreadCatalog.defaultPalette
+        )
+        val b = rawDoc.bounds
+        return if (rawObjs.isNotEmpty() && hypot(b.centerX, b.centerY) > 10f) {
+            rawDoc.copy(objects = rawObjs.map { StitchEngine.translateObjectFast(it, -b.centerX, -b.centerY) })
+        } else {
+            rawDoc
+        }
+    }
+
     private fun parseDesignBytes(fileName: String, bytes: ByteArray): DesignDocument? {
         val lower = fileName.lowercase()
         return when {
-            lower.endsWith(".dst") -> {
-                val decodedParts = DstCodec.decodeDstParts(bytes)
-                val rawObjs = if (decodedParts.isNotEmpty()) {
-                    decodedParts.mapIndexed { idx, part ->
-                        StitchEngine.regenerate(
-                            EmbroideryObject(
-                                id = UUID.randomUUID().toString(),
-                                name = "DST جزء ${idx + 1}",
-                                toolLabel = "Imported DST",
-                                colorIndex = ThreadCatalog.importColorIndex(part.colorBlockIndex),
-                                geometry = ObjectGeometry.RawStitchBlock(part.stitches),
-                                params = StitchParams(stitchType = StitchType.RUN)
-                            )
-                        )
-                    }
-                } else {
-                    DstCodec.decodeDst(bytes).mapIndexed { idx, pts ->
-                        StitchEngine.regenerate(
-                            EmbroideryObject(
-                                id = UUID.randomUUID().toString(),
-                                name = "DST لون ${idx + 1}",
-                                toolLabel = "Imported DST",
-                                colorIndex = ThreadCatalog.importColorIndex(idx),
-                                geometry = ObjectGeometry.RawStitchBlock(pts),
-                                params = StitchParams(stitchType = StitchType.RUN)
-                            )
-                        )
-                    }
+            lower.endsWith(".dsb") -> {
+                val parts = DstCodec.decodeDsbParts(bytes)
+                buildDocumentFromDecodedParts(fileName, parts, "DSB")
+            }
+            lower.endsWith(".emp") || lower.endsWith(".emb") -> {
+                when (val decoded = DstCodec.decodeEmp(bytes)) {
+                    is DstCodec.EmpDecodeResult.ParametricJson ->
+                        runCatching { DesignSerializer.fromJson(decoded.json) }.getOrNull()?.copy(name = fileName)
+                    is DstCodec.EmpDecodeResult.MachineParts ->
+                        buildDocumentFromDecodedParts(fileName, decoded.parts, decoded.sourceKind)
+                    null -> null
                 }
-                val rawDoc = DesignDocument(
-                    id = UUID.randomUUID().toString(),
-                    name = fileName,
-                    objects = rawObjs,
-                    palette = ThreadCatalog.defaultPalette
-                )
-                // Center imported machine stitches neatly around hoop center (0, 0) if shifted
-                val b = rawDoc.bounds
-                if (rawObjs.isNotEmpty() && hypot(b.centerX, b.centerY) > 10f) {
-                    rawDoc.copy(objects = rawObjs.map { StitchEngine.translateObjectFast(it, -b.centerX, -b.centerY) })
+            }
+            lower.endsWith(".dst") -> {
+                val decodedParts = if (DstCodec.looksLikeDsbBody(bytes, 512)) {
+                    DstCodec.decodeDsbParts(bytes)
                 } else {
-                    rawDoc
+                    DstCodec.decodeDstParts(bytes)
+                }
+                if (decodedParts.isNotEmpty()) {
+                    buildDocumentFromDecodedParts(fileName, decodedParts, "DST")
+                } else {
+                    val fallbackParts = DstCodec.decodeDst(bytes).mapIndexed { idx, pts ->
+                        DstCodec.DstDecodedPart(idx, pts)
+                    }
+                    buildDocumentFromDecodedParts(fileName, fallbackParts, "DST")
                 }
             }
             else -> {
                 runCatching { DesignSerializer.fromJson(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+                    ?: when (val decoded = DstCodec.decodeEmp(bytes)) {
+                        is DstCodec.EmpDecodeResult.ParametricJson ->
+                            runCatching { DesignSerializer.fromJson(decoded.json) }.getOrNull()
+                        is DstCodec.EmpDecodeResult.MachineParts ->
+                            buildDocumentFromDecodedParts(fileName, decoded.parts, decoded.sourceKind)
+                        null -> null
+                    }
             }
         }
     }
@@ -1634,9 +1954,32 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     private fun allVisibleStitches(): List<StitchPoint> =
         _uiState.value.activeDoc.objects.filter { it.visible }.flatMap { it.cachedStitches }
 
+    private fun slowRedrawTransitionIndices(doc: DesignDocument): Set<Int> {
+        val visible = doc.objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
+        if (visible.size <= 1) return emptySet()
+        val boundaries = mutableSetOf<Int>()
+        var offset = visible.first().cachedStitches.size
+        var prevObj = visible.first()
+        for (i in 1 until visible.size) {
+            val curObj = visible[i]
+            val prevPt = prevObj.cachedStitches.lastOrNull()
+            val curPt = curObj.cachedStitches.firstOrNull()
+            val jumpDist = if (prevPt != null && curPt != null) {
+                hypot(curPt.x - prevPt.x, curPt.y - prevPt.y)
+            } else 0f
+            if (curObj.colorIndex != prevObj.colorIndex || curObj.trimBeforeEntry || jumpDist >= 2.0f) {
+                boundaries.add(offset + 1)
+            }
+            offset += curObj.cachedStitches.size
+            prevObj = curObj
+        }
+        return boundaries
+    }
+
     private fun startPlaybackLoop() {
         playbackJob?.cancel()
         playbackJob = viewModelScope.launch {
+            var lastPausingBoundary = -1
             while (true) {
                 val state = _uiState.value
                 val sr = state.slowRedraw
@@ -1649,14 +1992,26 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     break
                 }
                 val step = max(1, sr.speedSpm / 60)
+                val transitions = slowRedrawTransitionIndices(state.activeDoc)
+                val curIdx = sr.currentStitchIndex
+                val rawNext = (curIdx + step).coerceAtMost(total)
+                val crossedBoundary = transitions.firstOrNull { b ->
+                    b > curIdx && b <= rawNext && b != lastPausingBoundary
+                }
+                val nextIndex = crossedBoundary ?: rawNext
                 _uiState.update {
                     it.copy(
                         slowRedraw = it.slowRedraw.copy(
-                            currentStitchIndex = (sr.currentStitchIndex + step).coerceAtMost(total)
+                            currentStitchIndex = nextIndex
                         )
                     )
                 }
-                delay(33L)
+                if (crossedBoundary != null) {
+                    lastPausingBoundary = crossedBoundary
+                    delay(480L)
+                } else {
+                    delay(33L)
+                }
             }
         }
     }
