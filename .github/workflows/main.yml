@@ -1,0 +1,52 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Fix keystore path in app/build.gradle.kts
+        run: |
+          git checkout -- app/build.gradle.kts
+          keytool -genkeypair -v \
+            -keystore /tmp/debug.keystore \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 \
+            -validity 10000 \
+            -storepass android \
+            -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US"
+          python3 -c '
+          from pathlib import Path
+          import re
+          p = Path("app/build.gradle.kts")
+          text = p.read_text(encoding="utf-8")
+          text = re.sub(r"storeFile\s*=\s*file\([^\)]+\)", "storeFile = file(\"/tmp/debug.keystore\")", text)
+          p.write_text(text, encoding="utf-8")
+          '
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-configuration-cache
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MEGA-WILCOM-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
