@@ -21,6 +21,8 @@ import com.example.model.LetteringFontStyle
 import com.example.model.MachineFormat
 import com.example.model.ObjectGeometry
 import com.example.model.PointMm
+import com.example.model.RectMm
+import com.example.model.StartEndMode
 import com.example.model.StitchKind
 import com.example.model.StitchParams
 import com.example.model.StitchPoint
@@ -54,6 +56,7 @@ data class ViewSettings(
     val showNeedlePoints: Boolean = false,
     val showConnectors: Boolean = false,
     val showOutlines: Boolean = false,
+    val showStartEndMarkers: Boolean = true,
     val canvasFabric: CanvasFabric = CanvasFabric.WHITE_COTTON,
     val darkStudioChrome: Boolean = true
 )
@@ -131,7 +134,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             val current = state.activeDoc
             if (recordUndo) pushUndo(current)
-            val updated = transform(current).copy(updatedAt = System.currentTimeMillis(), isDirty = true)
+            val updated = StitchEngine.syncStartEndAnchors(
+                transform(current).copy(updatedAt = System.currentTimeMillis(), isDirty = true)
+            )
             val newTabs = state.tabs.toMutableList()
             newTabs[state.activeTabIndex] = updated
             state.copy(
@@ -146,7 +151,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val doc = _uiState.value.activeDoc
         val stack = undoStacks[doc.id] ?: return
         if (stack.isEmpty()) return
-        val prev = stack.removeLast()
+        val prev = StitchEngine.syncStartEndAnchors(stack.removeLast())
         redoStacks.getOrPut(doc.id) { ArrayDeque() }.addLast(doc)
         _uiState.update { state ->
             val newTabs = state.tabs.toMutableList()
@@ -164,7 +169,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val doc = _uiState.value.activeDoc
         val rStack = redoStacks[doc.id] ?: return
         if (rStack.isEmpty()) return
-        val next = rStack.removeLast()
+        val next = StitchEngine.syncStartEndAnchors(rStack.removeLast())
         undoStacks.getOrPut(doc.id) { ArrayDeque() }.addLast(doc)
         _uiState.update { state ->
             val newTabs = state.tabs.toMutableList()
@@ -252,6 +257,29 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     fun zoomIn() = setZoomAndPan(_uiState.value.zoom * 1.25f, _uiState.value.panMm)
     fun zoomOut() = setZoomAndPan(_uiState.value.zoom / 1.25f, _uiState.value.panMm)
     fun zoom100() = setZoomAndPan(1.0f, PointMm(0f, 0f))
+    fun setZoomPercent(percent: Int) = setZoomAndPan(percent.coerceIn(35, 800) / 100f, _uiState.value.panMm)
+
+    fun zoomToRect(
+        p1Mm: PointMm,
+        p2Mm: PointMm,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        basePxPerMm: Float
+    ) {
+        val boxW = abs(p2Mm.x - p1Mm.x)
+        val boxH = abs(p2Mm.y - p1Mm.y)
+        if (boxW < 2f || boxH < 2f || viewportWidthPx <= 0f || viewportHeightPx <= 0f || basePxPerMm <= 0f) {
+            // Single tap zoom in centered near tap
+            val z = (_uiState.value.zoom * 1.35f).coerceIn(0.35f, 8.0f)
+            setZoomAndPan(z, PointMm(-p1Mm.x, -p1Mm.y))
+            return
+        }
+        val fitScalePx = min(viewportWidthPx * 0.85f / boxW, viewportHeightPx * 0.85f / boxH)
+        val targetZoom = (fitScalePx / basePxPerMm).coerceIn(0.35f, 8.0f)
+        val cx = (p1Mm.x + p2Mm.x) * 0.5f
+        val cy = (p1Mm.y + p2Mm.y) * 0.5f
+        setZoomAndPan(targetZoom, PointMm(-cx, -cy))
+    }
 
     fun zoomToFit() {
         val hoop = ThreadCatalog.hoopById(_uiState.value.activeDoc.hoopId)
@@ -535,7 +563,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             doc.copy(
                 objects = doc.objects.map { obj ->
                     if (obj.id in ids && !obj.locked) {
-                        StitchEngine.regenerate(obj.copy(geometry = StitchEngine.translateGeometry(obj.geometry, dx, dy)))
+                        StitchEngine.translateObjectFast(obj, dx, dy)
                     } else obj
                 }
             )
@@ -757,7 +785,161 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         updateActiveDoc { doc ->
             doc.copy(objects = doc.objects.filterNot { it.id in ids && !it.locked })
         }
-        _uiState.update { it.copy(selectedObjectIds = emptySet()) }
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val atLast = state.activeDoc.startEndMode == StartEndMode.AT_LAST_STITCH
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = emptySet(),
+                statusMessage = when {
+                    atLast && ar -> "تم حذف الجزء • البداية والنهاية على آخر غرزة"
+                    atLast -> "Deleted part • Start & End kept at last stitch"
+                    ar -> "تم حذف الجزء المحدد"
+                    else -> "Deleted selected part"
+                }
+            )
+        }
+    }
+
+    fun selectOrIsolatePartInRect(p1: PointMm, p2: PointMm) {
+        val doc = _uiState.value.activeDoc
+        val ar = _uiState.value.arabicUi
+        val rect = RectMm(
+            left = min(p1.x, p2.x),
+            top = min(p1.y, p2.y),
+            right = max(p1.x, p2.x),
+            bottom = max(p1.y, p2.y)
+        )
+        val isSingleTap = rect.width < 2.2f && rect.height < 2.2f
+        if (isSingleTap) {
+            val tapPt = PointMm((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f)
+            val hit = doc.objects.asReversed().firstOrNull {
+                StitchEngine.hitTest(it, tapPt, toleranceMm = 4.5f)
+            }
+            if (hit == null) {
+                deselectAll()
+                return
+            }
+            val subParts = if (!hit.locked) {
+                StitchEngine.splitObjectIntoJumpParts(hit, jumpGapMm = 4.5f, arabicUi = ar)
+            } else {
+                listOf(hit)
+            }
+            if (subParts.size > 1) {
+                val chosen = subParts.firstOrNull { StitchEngine.hitTest(it, tapPt, toleranceMm = 4.5f) }
+                    ?: subParts.minByOrNull { part ->
+                        val b = StitchEngine.boundsOfObject(part)
+                        hypot(b.centerX - tapPt.x, b.centerY - tapPt.y)
+                    }
+                    ?: subParts.first()
+                updateActiveDoc { cur ->
+                    cur.copy(objects = cur.objects.flatMap { obj -> if (obj.id == hit.id) subParts else listOf(obj) })
+                }
+                _uiState.update {
+                    it.copy(
+                        selectedObjectIds = setOf(chosen.id),
+                        statusMessage = if (ar) "تم تحديد الجزء المنفرد (${chosen.stitchCount} غرزة)" else "Selected sub-part (${chosen.stitchCount} st)"
+                    )
+                }
+            } else {
+                selectObject(hit.id)
+            }
+            return
+        }
+
+        // Box selection: isolate overlapping stitches or select fully-contained objects
+        val selectedIds = mutableSetOf<String>()
+        var partCounter = doc.objects.size + 1
+        val newObjects = mutableListOf<EmbroideryObject>()
+
+        for (obj in doc.objects) {
+            if (!obj.visible || obj.locked || obj.cachedStitches.isEmpty()) {
+                newObjects.add(obj)
+                continue
+            }
+            val normal = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
+            if (normal.isEmpty()) {
+                newObjects.add(obj)
+                continue
+            }
+            val insideCount = normal.count { s ->
+                s.x in rect.left..rect.right && s.y in rect.top..rect.bottom
+            }
+            when {
+                insideCount == 0 -> newObjects.add(obj)
+                insideCount == normal.size -> {
+                    newObjects.add(obj)
+                    selectedIds.add(obj.id)
+                }
+                else -> {
+                    val partName = if (ar) "جزء منفرد ${partCounter++}" else "Part ${partCounter++}"
+                    val extracted = StitchEngine.extractPartInRect(obj, rect, partName)
+                    if (extracted != null) {
+                        newObjects.addAll(extracted.remainingObjects)
+                        newObjects.add(extracted.isolatedPart)
+                        selectedIds.add(extracted.isolatedPart.id)
+                    } else {
+                        newObjects.add(obj)
+                    }
+                }
+            }
+        }
+
+        if (selectedIds.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    selectedObjectIds = emptySet(),
+                    statusMessage = if (ar) "لا توجد غرز داخل نطاق التحديد" else "No stitches inside selection box"
+                )
+            }
+            return
+        }
+
+        if (newObjects != doc.objects) {
+            updateActiveDoc { cur -> cur.copy(objects = newObjects) }
+        }
+        val selStitches = newObjects.filter { it.id in selectedIds }.sumOf { it.stitchCount }
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = selectedIds,
+                statusMessage = if (ar) {
+                    "تم تحديد الجزء المنفرد ($selStitches غرزة) — اسحبه للتحريك أو اضغط حذف"
+                } else {
+                    "Selected part ($selStitches st) — drag to move or tap Delete"
+                }
+            )
+        }
+    }
+
+    fun breakApartIntoParts() {
+        val doc = _uiState.value.activeDoc
+        val ar = _uiState.value.arabicUi
+        val targetIds = _uiState.value.selectedObjectIds
+        var splitCount = 0
+        val broken = doc.objects.flatMap { obj ->
+            if (!obj.locked && (targetIds.isEmpty() || obj.id in targetIds)) {
+                val parts = StitchEngine.splitObjectIntoJumpParts(obj, jumpGapMm = 4.5f, arabicUi = ar)
+                if (parts.size > 1) splitCount += parts.size
+                parts
+            } else {
+                listOf(obj)
+            }
+        }
+        if (splitCount > 0) {
+            updateActiveDoc { cur -> cur.copy(objects = broken) }
+            _uiState.update {
+                it.copy(
+                    selectedObjectIds = emptySet(),
+                    statusMessage = if (ar) "تم فك الأجزاء المنفصلة إلى $splitCount جزءاً" else "Separated into $splitCount independent parts"
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) "اسحب مربعاً بأداة «تحديد جزء» لفصل أي منطقة يدوياً" else "Drag a box with Select Part tool to isolate any region"
+                )
+            }
+        }
     }
 
     // --- View & Docker Controls ---
@@ -893,9 +1075,158 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { repository.deleteDesign(id) }
     }
 
+    fun thinDensity(
+        reductionPercent: Float,
+        minStitchMm: Float,
+        stripUnderlay: Boolean,
+        wholeDesign: Boolean
+    ) {
+        val stateSnapshot = _uiState.value
+        val doc = stateSnapshot.activeDoc
+        val targetIds = if (wholeDesign || stateSnapshot.selectedObjectIds.isEmpty()) {
+            doc.objects.filter { !it.locked }.map { it.id }.toSet()
+        } else {
+            stateSnapshot.selectedObjectIds
+        }
+        if (targetIds.isEmpty()) return
+
+        viewModelScope.launch(Dispatchers.Default) {
+            val beforeStitches = doc.totalStitches
+            val updatedObjs = doc.objects.map { obj ->
+                if (obj.id in targetIds && !obj.locked) {
+                    StitchEngine.thinObjectDensity(obj, reductionPercent, minStitchMm, stripUnderlay)
+                } else obj
+            }
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { cur -> cur.copy(objects = updatedObjs) }
+                val afterStitches = _uiState.value.activeDoc.totalStitches
+                val savedCount = (beforeStitches - afterStitches).coerceAtLeast(0)
+                val ar = _uiState.value.arabicUi
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) {
+                            "تم خف الكثافة: من $beforeStitches إلى $afterStitches غرزة (وفر $savedCount غرزة)"
+                        } else {
+                            "Density reduced: $beforeStitches -> $afterStitches stitches (saved $savedCount)"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun splitDesignPreservingStartEnd(verticalSplit: Boolean, splitSelectedOnly: Boolean = false) {
+        val stateSnapshot = _uiState.value
+        val doc = stateSnapshot.activeDoc
+        val ar = stateSnapshot.arabicUi
+
+        if (splitSelectedOnly && stateSnapshot.selectedObject != null) {
+            val sel = stateSnapshot.selectedObject!!
+            if (sel.locked) return
+            viewModelScope.launch(Dispatchers.Default) {
+                val b = StitchEngine.boundsOfObject(sel)
+                val splitCoord = if (verticalSplit) b.centerX else b.centerY
+                val suf1 = if (ar) "(جزء ١)" else "(Part 1)"
+                val suf2 = if (ar) "(جزء ٢)" else "(Part 2)"
+                val (p1, p2) = StitchEngine.splitObjectPreservingStartEnd(sel, verticalSplit, splitCoord, suf1, suf2)
+                withContext(Dispatchers.Main) {
+                    if (p1 != null && p2 != null) {
+                        updateActiveDoc { cur ->
+                            val newList = cur.objects.flatMap { obj ->
+                                if (obj.id == sel.id) listOf(p1, p2) else listOf(obj)
+                            }
+                            cur.copy(objects = newList)
+                        }
+                        _uiState.update {
+                            it.copy(
+                                selectedObjectIds = setOf(p1.id, p2.id),
+                                statusMessage = if (ar) "تم فصل الكائن مع الحفاظ على البداية والنهاية" else "Split object preserving Start & End"
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(statusMessage = if (ar) "الكائن صغير جداً للفصل" else "Object is too small to split")
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        if (doc.objects.isEmpty()) return
+        viewModelScope.launch(Dispatchers.Default) {
+            val (part1, part2) = StitchEngine.splitDesignPreservingStartEnd(
+                doc = doc,
+                verticalSplit = verticalSplit,
+                splitAtCenter = true,
+                arabicUi = ar
+            )
+            withContext(Dispatchers.Main) {
+                if (part1.objects.isEmpty() || part2.objects.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = if (ar) {
+                                "تعذر فصل التصميم على هذا المحور؛ جرّب الاتجاه الآخر."
+                            } else {
+                                "Could not split design along this axis; try the other orientation."
+                            }
+                        )
+                    }
+                    return@withContext
+                }
+                _uiState.update { state ->
+                    val newTabs = state.tabs + part1 + part2
+                    state.copy(
+                        tabs = newTabs,
+                        activeTabIndex = state.tabs.size,
+                        selectedObjectIds = emptySet(),
+                        canUndo = false,
+                        canRedo = false,
+                        statusMessage = if (ar) {
+                            "تم فصل التصميم إلى جزأين مع الحفاظ على البداية والنهاية"
+                        } else {
+                            "Split design into 2 tabs preserving Start & End"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun setStartEndMode(mode: StartEndMode) {
+        updateActiveDoc { doc -> StitchEngine.applyStartEndMode(doc, mode) }
+        val ar = _uiState.value.arabicUi
+        val endPt = _uiState.value.activeDoc.effectiveEndPoint
+        val coordText = if (endPt != null) "%.1f, %.1f".format(endPt.x, endPt.y) else "0.0, 0.0"
+        _uiState.update {
+            it.copy(
+                statusMessage = when (mode) {
+                    StartEndMode.AT_LAST_STITCH ->
+                        if (ar) "تم ضبط البداية والنهاية عند آخر غرزة ($coordText)" else "Start & End set at last stitch ($coordText)"
+                    StartEndMode.CENTER_HOOP ->
+                        if (ar) "تم ضبط البداية والنهاية في مركز الطارة (0, 0)" else "Start & End set to Hoop Center (0, 0)"
+                    StartEndMode.AUTO_FIRST_LAST ->
+                        if (ar) "تم تفعيل البداية والنهاية التلقائية" else "Auto Start & End enabled"
+                }
+            )
+        }
+    }
+
+    fun setStartEndAtLastStitch() = setStartEndMode(StartEndMode.AT_LAST_STITCH)
+
+    fun toggleKeepStartEndAtLastStitch() {
+        val currentMode = _uiState.value.activeDoc.startEndMode
+        val next = if (currentMode == StartEndMode.AT_LAST_STITCH) {
+            StartEndMode.AUTO_FIRST_LAST
+        } else {
+            StartEndMode.AT_LAST_STITCH
+        }
+        setStartEndMode(next)
+    }
+
     fun buildExportBytes(format: MachineFormat): ByteArray {
         val doc = _uiState.value.activeDoc
-        val stitches = doc.objects.filter { it.visible }.flatMap { it.cachedStitches }
+        val stitches = doc.buildMachineStitches()
         return when (format) {
             MachineFormat.DST -> DstCodec.encodeDst(doc.name, stitches, doc.colorStops)
             MachineFormat.EXP -> DstCodec.encodeExp(stitches)
@@ -911,18 +1242,33 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             val lower = fileName.lowercase()
             val importedDoc: DesignDocument? = when {
                 lower.endsWith(".dst") -> {
-                    val blocks = DstCodec.decodeDst(bytes)
-                    val objs = blocks.mapIndexed { idx, pts ->
-                        StitchEngine.regenerate(
-                            EmbroideryObject(
-                                id = UUID.randomUUID().toString(),
-                                name = "DST Color ${idx + 1}",
-                                toolLabel = "Imported DST",
-                                colorIndex = idx % ThreadCatalog.defaultPalette.size,
-                                geometry = ObjectGeometry.RawStitchBlock(pts),
-                                params = StitchParams(stitchType = StitchType.RUN)
+                    val decodedParts = DstCodec.decodeDstParts(bytes)
+                    val objs = if (decodedParts.isNotEmpty()) {
+                        decodedParts.mapIndexed { idx, part ->
+                            StitchEngine.regenerate(
+                                EmbroideryObject(
+                                    id = UUID.randomUUID().toString(),
+                                    name = "DST جزء ${idx + 1}",
+                                    toolLabel = "Imported DST",
+                                    colorIndex = part.colorBlockIndex % ThreadCatalog.defaultPalette.size,
+                                    geometry = ObjectGeometry.RawStitchBlock(part.stitches),
+                                    params = StitchParams(stitchType = StitchType.RUN)
+                                )
                             )
-                        )
+                        }
+                    } else {
+                        DstCodec.decodeDst(bytes).mapIndexed { idx, pts ->
+                            StitchEngine.regenerate(
+                                EmbroideryObject(
+                                    id = UUID.randomUUID().toString(),
+                                    name = "DST لون ${idx + 1}",
+                                    toolLabel = "Imported DST",
+                                    colorIndex = idx % ThreadCatalog.defaultPalette.size,
+                                    geometry = ObjectGeometry.RawStitchBlock(pts),
+                                    params = StitchParams(stitchType = StitchType.RUN)
+                                )
+                            )
+                        }
                     }
                     DesignDocument(
                         id = UUID.randomUUID().toString(),

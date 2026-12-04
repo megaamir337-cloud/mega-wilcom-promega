@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.StartEndMode
 import com.example.ui.WilcomUiState
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCobalt
@@ -55,7 +56,9 @@ fun BottomPaletteAndStatusBar(
     onTogglePlayPauseSlowRedraw: () -> Unit,
     onStopSlowRedraw: () -> Unit,
     onScrubSlowRedraw: (Int) -> Unit,
-    onChangeSlowRedrawSpeed: (Int) -> Unit
+    onChangeSlowRedrawSpeed: (Int) -> Unit,
+    onOpenZoomDialog: () -> Unit = {},
+    onOpenStartEndDialog: () -> Unit = {}
 ) {
     val doc = state.activeDoc
     val ar = state.arabicUi
@@ -197,7 +200,39 @@ fun BottomPaletteAndStatusBar(
                 StatusCell(if (ar) "ع:%.1f×إ:%.1f مم".format(bounds.width, bounds.height) else "W:%.1f×H:%.1f mm".format(bounds.width, bounds.height))
                 StatusCell(if (ar) "غرز: ${doc.totalStitches}" else "Stitches: ${doc.totalStitches}")
                 StatusCell(if (ar) "ألوان: ${doc.colorStops}" else "Colors: ${doc.colorStops}")
-                StatusCell("${(state.zoom * 100).roundToInt()}%")
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onOpenZoomDialog)
+                        .testTag("status_zoom_pill"),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = "${(state.zoom * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioCobalt,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onOpenStartEndDialog)
+                        .testTag("status_start_end_pill"),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    val seText = when (doc.startEndMode) {
+                        StartEndMode.AT_LAST_STITCH -> if (ar) "بداية=آخر غرزة" else "S=E Last"
+                        StartEndMode.CENTER_HOOP -> if (ar) "المركز (0,0)" else "S=E (0,0)"
+                        StartEndMode.AUTO_FIRST_LAST -> if (ar) "بداية←نهاية" else "Auto S/E"
+                    }
+                    Text(
+                        text = seText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
             }
 
             Spacer(Modifier.width(6.dp))

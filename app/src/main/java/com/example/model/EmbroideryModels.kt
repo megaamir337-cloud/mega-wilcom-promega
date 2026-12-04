@@ -62,6 +62,7 @@ enum class LetteringFontStyle(val label: String, val labelAr: String) {
 
 enum class ToolMode(val label: String, val labelAr: String, val shortcut: String) {
     SELECT("Select", "تحديد", "O"),
+    SELECT_PART("Select Part", "تحديد جزء", "K"),
     RESHAPE("Reshape", "تشكيل النقاط", "H"),
     COMPLEX_FILL("Complex Fill", "تعبئة معقدة", "F"),
     INPUT_A("Input A", "عمود A", "A"),
@@ -74,6 +75,7 @@ enum class ToolMode(val label: String, val labelAr: String, val shortcut: String
     HEART("Heart", "قلب", "♥"),
     LETTERING("Lettering", "كتابة", "L"),
     MONOGRAM("Monogram", "مونوجرام", "M"),
+    ZOOM("Zoom", "زوم", "Z"),
     PAN_MEASURE("Pan / Ruler", "تحريك / قياس", "P")
 }
 
@@ -88,6 +90,12 @@ enum class CanvasFabric(val label: String, val labelAr: String, val colorHex: Lo
 enum class MachineFormat(val ext: String, val label: String, val labelAr: String) {
     DST("dst", "Tajima (.DST)", "تاجيما (.DST)"),
     EXP("exp", "Melco (.EXP)", "ميلكو (.EXP)")
+}
+
+enum class StartEndMode(val label: String, val labelAr: String) {
+    AUTO_FIRST_LAST("Auto (First -> Last)", "تلقائي (أول ← آخر غرزة)"),
+    CENTER_HOOP("Hoop Center (0, 0)", "مركز الطارة (0, 0)"),
+    AT_LAST_STITCH("Start & End at Last Stitch", "البداية والنهاية عند آخر غرزة")
 }
 
 data class HoopSpec(
@@ -189,6 +197,9 @@ data class DesignDocument(
     val fabricId: String = "cotton",
     val objects: List<EmbroideryObject> = emptyList(),
     val palette: List<ThreadColor> = emptyList(),
+    val startEndMode: StartEndMode = StartEndMode.AUTO_FIRST_LAST,
+    val startAnchor: PointMm? = null,
+    val endAnchor: PointMm? = null,
     val updatedAt: Long = System.currentTimeMillis(),
     val isDirty: Boolean = false
 ) {
@@ -208,6 +219,59 @@ data class DesignDocument(
             }
             return stops
         }
+
+    val currentLastStitch: PointMm?
+        get() {
+            val lastObj = objects.lastOrNull { it.visible && it.cachedStitches.isNotEmpty() } ?: return null
+            val lastPt = lastObj.cachedStitches.lastOrNull { it.kind == StitchKind.NORMAL }
+                ?: lastObj.cachedStitches.last()
+            return PointMm(lastPt.x, lastPt.y)
+        }
+
+    val effectiveStartPoint: PointMm?
+        get() = when (startEndMode) {
+            StartEndMode.AT_LAST_STITCH -> currentLastStitch ?: startAnchor
+            else -> startAnchor
+                ?: objects.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() }?.let {
+                    it.entryPoint ?: it.cachedStitches.first().let { s -> PointMm(s.x, s.y) }
+                }
+        }
+
+    val effectiveEndPoint: PointMm?
+        get() = when (startEndMode) {
+            StartEndMode.AT_LAST_STITCH -> currentLastStitch ?: endAnchor
+            else -> endAnchor
+                ?: objects.lastOrNull { it.visible && it.cachedStitches.isNotEmpty() }?.let {
+                    it.exitPoint ?: it.cachedStitches.last().let { s -> PointMm(s.x, s.y) }
+                }
+        }
+
+    fun buildMachineStitches(): List<StitchPoint> {
+        val visibleObjs = objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
+        if (visibleObjs.isEmpty()) return emptyList()
+        val body = visibleObjs.flatMap { it.cachedStitches }
+        val start = if (startEndMode == StartEndMode.AT_LAST_STITCH) currentLastStitch ?: startAnchor else startAnchor
+        val end = if (startEndMode == StartEndMode.AT_LAST_STITCH) currentLastStitch ?: endAnchor else endAnchor
+        if (start == null && end == null) return body
+
+        val out = mutableListOf<StitchPoint>()
+        val firstColor = body.first().colorIndex
+        if (start != null) {
+            out.add(StitchPoint(start.x, start.y, StitchKind.JUMP, firstColor))
+            val firstBody = body.first()
+            if (firstBody.x != start.x || firstBody.y != start.y) {
+                out.add(StitchPoint(firstBody.x, firstBody.y, StitchKind.JUMP, firstColor))
+            }
+        }
+        out.addAll(body)
+        if (end != null) {
+            val lastBody = body.last()
+            if (lastBody.x != end.x || lastBody.y != end.y) {
+                out.add(StitchPoint(end.x, end.y, StitchKind.JUMP, lastBody.colorIndex))
+            }
+        }
+        return out
+    }
 
     val bounds: RectMm
         get() {

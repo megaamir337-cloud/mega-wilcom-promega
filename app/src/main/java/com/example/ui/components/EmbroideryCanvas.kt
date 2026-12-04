@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,11 +17,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -32,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,11 +73,13 @@ import com.example.model.HoopSpec
 import com.example.model.ObjectGeometry
 import com.example.model.PointMm
 import com.example.model.RectMm
+import com.example.model.StartEndMode
 import com.example.model.StitchKind
 import com.example.model.StitchPoint
 import com.example.model.ToolMode
 import com.example.ui.WilcomUiState
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioAngleOrange
 import com.example.ui.theme.StudioCobalt
 import com.example.ui.theme.StudioHoopRed
@@ -98,6 +105,8 @@ private enum class DragMode {
     RESHAPE_NODE,
     RESHAPE_ANGLE,
     DRAW_PRIMITIVE,
+    ZOOM_BOX,
+    SELECT_PART_BOX,
     MEASURE
 }
 
@@ -148,6 +157,12 @@ fun EmbroideryCanvasViewport(
     onUpdateReshapeNode: (String, Boolean, Int, PointMm) -> Unit,
     onAddPrimitive: (ToolMode, PointMm, PointMm) -> Unit,
     onMeasureSegment: (PointMm?, PointMm?) -> Unit,
+    onZoomBox: (PointMm, PointMm, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
+    onSelectPartBox: (PointMm, PointMm) -> Unit = { _, _ -> },
+    onDeleteSelected: () -> Unit = {},
+    onBreakApartParts: () -> Unit = {},
+    onToggleKeepLastStitch: () -> Unit = {},
+    onDeselectAll: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val doc = state.activeDoc
@@ -161,22 +176,38 @@ fun EmbroideryCanvasViewport(
     }
     val pxPerMm = basePxPerMm * state.zoom
 
+    val latestState by rememberUpdatedState(state)
+    val latestDoc by rememberUpdatedState(doc)
+    val latestCanvasSize by rememberUpdatedState(canvasSize)
+    val latestBasePxPerMm by rememberUpdatedState(basePxPerMm)
+    val latestPxPerMm by rememberUpdatedState(pxPerMm)
+
     fun mmToPx(p: PointMm): Offset {
-        val cx = canvasSize.width * 0.5f + state.panMm.x * pxPerMm
-        val cy = canvasSize.height * 0.5f + state.panMm.y * pxPerMm
-        return Offset(cx + p.x * pxPerMm, cy + p.y * pxPerMm)
+        val s = latestState
+        val sz = latestCanvasSize
+        val scale = latestPxPerMm
+        val cx = sz.width * 0.5f + s.panMm.x * scale
+        val cy = sz.height * 0.5f + s.panMm.y * scale
+        return Offset(cx + p.x * scale, cy + p.y * scale)
     }
 
     fun pxToMm(o: Offset): PointMm {
-        val cx = canvasSize.width * 0.5f + state.panMm.x * pxPerMm
-        val cy = canvasSize.height * 0.5f + state.panMm.y * pxPerMm
-        return PointMm((o.x - cx) / pxPerMm, (o.y - cy) / pxPerMm)
+        val s = latestState
+        val sz = latestCanvasSize
+        val scale = latestPxPerMm
+        val cx = sz.width * 0.5f + s.panMm.x * scale
+        val cy = sz.height * 0.5f + s.panMm.y * scale
+        return PointMm((o.x - cx) / scale, (o.y - cy) / scale)
     }
 
     var dragMode by remember { mutableStateOf(DragMode.NONE) }
     var dragLastMm by remember { mutableStateOf(PointMm(0f, 0f)) }
     var primitiveStartMm by remember { mutableStateOf<PointMm?>(null) }
     var primitiveEndMm by remember { mutableStateOf<PointMm?>(null) }
+    var zoomBoxStartMm by remember { mutableStateOf<PointMm?>(null) }
+    var zoomBoxEndMm by remember { mutableStateOf<PointMm?>(null) }
+    var partBoxStartMm by remember { mutableStateOf<PointMm?>(null) }
+    var partBoxEndMm by remember { mutableStateOf<PointMm?>(null) }
     var activeReshapeObjId by remember { mutableStateOf<String?>(null) }
     var activeReshapeIsRailB by remember { mutableStateOf(false) }
     var activeReshapeNodeIdx by remember { mutableStateOf(-1) }
@@ -252,28 +283,47 @@ fun EmbroideryCanvasViewport(
                         .fillMaxSize()
                         .graphicsLayer()
                         .onSizeChanged { canvasSize = it }
-                        // Two-finger pinch zoom & pan always active
-                        .pointerInput(state.zoom, state.panMm, pxPerMm) {
+                        // Two-finger pinch zoom & pan always smooth without pointerInput restarts
+                        .pointerInput(Unit) {
                             detectTransformGestures { _, pan, zoomChange, _ ->
-                                if (zoomChange != 1f || state.activeTool == ToolMode.PAN_MEASURE) {
-                                    val newZoom = (state.zoom * zoomChange).coerceIn(0.35f, 8.0f)
+                                val s = latestState
+                                val scale = latestPxPerMm
+                                val isPinch = abs(zoomChange - 1f) > 0.002f
+                                val isPanTool = s.activeTool == ToolMode.PAN_MEASURE
+                                if (isPinch || isPanTool) {
+                                    val newZoom = (s.zoom * zoomChange).coerceIn(0.35f, 8.0f)
                                     val newPan = PointMm(
-                                        state.panMm.x + pan.x / pxPerMm,
-                                        state.panMm.y + pan.y / pxPerMm
+                                        s.panMm.x + pan.x / scale,
+                                        s.panMm.y + pan.y / scale
                                     )
                                     onZoomPan(newZoom, newPan)
                                 }
                             }
                         }
-                        .pointerInput(state.activeTool, doc.objects, state.selectedObjectIds, pxPerMm, state.panMm) {
+                        .pointerInput(Unit) {
                             detectTapGestures(
                                 onTap = { offset ->
+                                    val s = latestState
+                                    val curDoc = latestDoc
+                                    val scale = latestPxPerMm
                                     val mm = pxToMm(offset)
                                     onCursorMove(mm)
-                                    when (state.activeTool) {
+                                    when (s.activeTool) {
+                                        ToolMode.ZOOM -> {
+                                            onZoomBox(
+                                                mm,
+                                                mm,
+                                                latestCanvasSize.width.toFloat(),
+                                                latestCanvasSize.height.toFloat(),
+                                                latestBasePxPerMm
+                                            )
+                                        }
+                                        ToolMode.SELECT_PART -> {
+                                            onSelectPartBox(mm, mm)
+                                        }
                                         ToolMode.SELECT, ToolMode.RESHAPE -> {
-                                            val hit = doc.objects.asReversed().firstOrNull {
-                                                StitchEngine.hitTest(it, mm, toleranceMm = (14f / pxPerMm).coerceAtLeast(2.5f))
+                                            val hit = curDoc.objects.asReversed().firstOrNull {
+                                                StitchEngine.hitTest(it, mm, toleranceMm = (14f / scale).coerceAtLeast(2.5f))
                                             }
                                             onSelectObject(hit?.id)
                                         }
@@ -288,7 +338,8 @@ fun EmbroideryCanvasViewport(
                                     }
                                 },
                                 onDoubleTap = {
-                                    if (state.activeTool in listOf(
+                                    val s = latestState
+                                    if (s.activeTool in listOf(
                                             ToolMode.COMPLEX_FILL,
                                             ToolMode.INPUT_A,
                                             ToolMode.RUN_LINE,
@@ -301,14 +352,33 @@ fun EmbroideryCanvasViewport(
                                 }
                             )
                         }
-                        .pointerInput(state.activeTool, doc.objects, state.selectedObjectIds, pxPerMm, state.panMm) {
+                        .pointerInput(Unit) {
                             detectDragGestures(
                                 onDragStart = { startOffset ->
+                                    val s = latestState
+                                    val curDoc = latestDoc
+                                    val scale = latestPxPerMm
                                     val mm = pxToMm(startOffset)
                                     onCursorMove(mm)
                                     dragLastMm = mm
 
-                                    when (state.activeTool) {
+                                    when (s.activeTool) {
+                                        ToolMode.ZOOM -> {
+                                            dragMode = DragMode.ZOOM_BOX
+                                            zoomBoxStartMm = mm
+                                            zoomBoxEndMm = mm
+                                        }
+                                        ToolMode.SELECT_PART -> {
+                                            val sel = s.selectedObject
+                                            if (sel != null && !sel.locked && StitchEngine.hitTest(sel, mm, toleranceMm = 4.5f)) {
+                                                dragMode = DragMode.MOVE
+                                                onCommitDragUndo()
+                                            } else {
+                                                dragMode = DragMode.SELECT_PART_BOX
+                                                partBoxStartMm = mm
+                                                partBoxEndMm = mm
+                                            }
+                                        }
                                         ToolMode.PAN_MEASURE -> {
                                             dragMode = DragMode.MEASURE
                                             onMeasureSegment(mm, mm)
@@ -319,7 +389,7 @@ fun EmbroideryCanvasViewport(
                                             primitiveEndMm = mm
                                         }
                                         ToolMode.RESHAPE -> {
-                                            val sel = state.selectedObject
+                                            val sel = s.selectedObject
                                             if (sel != null && !sel.locked) {
                                                 val b = StitchEngine.boundsOfObject(sel)
                                                 val rad = sel.params.stitchAngleDeg * PI.toFloat() / 180f
@@ -327,7 +397,7 @@ fun EmbroideryCanvasViewport(
                                                     b.centerX + cos(rad) * 16f,
                                                     b.centerY + sin(rad) * 16f
                                                 )
-                                                val handleTol = (20f / pxPerMm).coerceAtLeast(4f)
+                                                val handleTol = (20f / scale).coerceAtLeast(4f)
                                                 if (hypot(mm.x - angleHandle.x, mm.y - angleHandle.y) <= handleTol) {
                                                     dragMode = DragMode.RESHAPE_ANGLE
                                                     onCommitDragUndo()
@@ -346,11 +416,11 @@ fun EmbroideryCanvasViewport(
                                             dragMode = DragMode.NONE
                                         }
                                         ToolMode.SELECT -> {
-                                            val sel = state.selectedObject
+                                            val sel = s.selectedObject
                                             if (sel != null && !sel.locked) {
                                                 val b = StitchEngine.boundsOfObject(sel)
-                                                val handleTol = (22f / pxPerMm).coerceAtLeast(4.5f)
-                                                val rotHandle = PointMm(b.centerX, b.top - (26f / pxPerMm).coerceAtLeast(6f))
+                                                val handleTol = (22f / scale).coerceAtLeast(4.5f)
+                                                val rotHandle = PointMm(b.centerX, b.top - (26f / scale).coerceAtLeast(6f))
                                                 val brHandle = PointMm(b.right, b.bottom)
                                                 when {
                                                     hypot(mm.x - rotHandle.x, mm.y - rotHandle.y) <= handleTol -> {
@@ -367,7 +437,7 @@ fun EmbroideryCanvasViewport(
                                                         onCommitDragUndo()
                                                     }
                                                     else -> {
-                                                        val hit = doc.objects.asReversed().firstOrNull {
+                                                        val hit = curDoc.objects.asReversed().firstOrNull {
                                                             StitchEngine.hitTest(it, mm, toleranceMm = 4f)
                                                         }
                                                         if (hit != null && !hit.locked) {
@@ -380,7 +450,7 @@ fun EmbroideryCanvasViewport(
                                                     }
                                                 }
                                             } else {
-                                                val hit = doc.objects.asReversed().firstOrNull {
+                                                val hit = curDoc.objects.asReversed().firstOrNull {
                                                     StitchEngine.hitTest(it, mm, toleranceMm = 4f)
                                                 }
                                                 if (hit != null && !hit.locked) {
@@ -397,6 +467,7 @@ fun EmbroideryCanvasViewport(
                                 },
                                 onDrag = { change, _ ->
                                     change.consume()
+                                    val s = latestState
                                     val mm = pxToMm(change.position)
                                     onCursorMove(mm)
                                     val dx = mm.x - dragLastMm.x
@@ -406,7 +477,7 @@ fun EmbroideryCanvasViewport(
                                     when (dragMode) {
                                         DragMode.MOVE -> onTranslateSelected(dx, dy)
                                         DragMode.SCALE_BR -> {
-                                            val sel = state.selectedObject ?: return@detectDragGestures
+                                            val sel = s.selectedObject ?: return@detectDragGestures
                                             val b = StitchEngine.boundsOfObject(sel)
                                             val pivot = PointMm(b.left, b.top)
                                             val curW = (mm.x - pivot.x).coerceAtLeast(4f)
@@ -416,7 +487,7 @@ fun EmbroideryCanvasViewport(
                                             onScaleSelected(sx, sy, pivot)
                                         }
                                         DragMode.ROTATE -> {
-                                            val sel = state.selectedObject ?: return@detectDragGestures
+                                            val sel = s.selectedObject ?: return@detectDragGestures
                                             val b = StitchEngine.boundsOfObject(sel)
                                             val newAngle = atan2(mm.y - b.centerY, mm.x - b.centerX) * 180f / PI.toFloat()
                                             onRotateSelected(newAngle - lastRotateAngle, b.center)
@@ -427,7 +498,7 @@ fun EmbroideryCanvasViewport(
                                             onUpdateReshapeNode(id, activeReshapeIsRailB, activeReshapeNodeIdx, mm)
                                         }
                                         DragMode.RESHAPE_ANGLE -> {
-                                            val sel = state.selectedObject ?: return@detectDragGestures
+                                            val sel = s.selectedObject ?: return@detectDragGestures
                                             val b = StitchEngine.boundsOfObject(sel)
                                             var deg = atan2(mm.y - b.centerY, mm.x - b.centerX) * 180f / PI.toFloat()
                                             if (deg < 0f) deg += 180f
@@ -436,27 +507,60 @@ fun EmbroideryCanvasViewport(
                                         DragMode.DRAW_PRIMITIVE -> {
                                             primitiveEndMm = mm
                                         }
+                                        DragMode.ZOOM_BOX -> {
+                                            zoomBoxEndMm = mm
+                                        }
+                                        DragMode.SELECT_PART_BOX -> {
+                                            partBoxEndMm = mm
+                                        }
                                         DragMode.MEASURE -> {
-                                            onMeasureSegment(state.measureStart, mm)
+                                            onMeasureSegment(s.measureStart, mm)
                                         }
                                         DragMode.NONE -> Unit
                                     }
                                 },
                                 onDragEnd = {
+                                    val s = latestState
                                     if (dragMode == DragMode.DRAW_PRIMITIVE) {
-                                        val s = primitiveStartMm
-                                        val e = primitiveEndMm
-                                        if (s != null && e != null) {
-                                            onAddPrimitive(state.activeTool, s, e)
+                                        val st = primitiveStartMm
+                                        val en = primitiveEndMm
+                                        if (st != null && en != null) {
+                                            onAddPrimitive(s.activeTool, st, en)
                                         }
                                         primitiveStartMm = null
                                         primitiveEndMm = null
+                                    } else if (dragMode == DragMode.ZOOM_BOX) {
+                                        val zs = zoomBoxStartMm
+                                        val ze = zoomBoxEndMm
+                                        if (zs != null && ze != null) {
+                                            onZoomBox(
+                                                zs,
+                                                ze,
+                                                latestCanvasSize.width.toFloat(),
+                                                latestCanvasSize.height.toFloat(),
+                                                latestBasePxPerMm
+                                            )
+                                        }
+                                        zoomBoxStartMm = null
+                                        zoomBoxEndMm = null
+                                    } else if (dragMode == DragMode.SELECT_PART_BOX) {
+                                        val ps = partBoxStartMm
+                                        val pe = partBoxEndMm
+                                        if (ps != null && pe != null) {
+                                            onSelectPartBox(ps, pe)
+                                        }
+                                        partBoxStartMm = null
+                                        partBoxEndMm = null
                                     }
                                     dragMode = DragMode.NONE
                                 },
                                 onDragCancel = {
                                     primitiveStartMm = null
                                     primitiveEndMm = null
+                                    zoomBoxStartMm = null
+                                    zoomBoxEndMm = null
+                                    partBoxStartMm = null
+                                    partBoxEndMm = null
                                     dragMode = DragMode.NONE
                                 }
                             )
@@ -482,6 +586,8 @@ fun EmbroideryCanvasViewport(
                     }
 
                     // 4. Embroidery Objects / Stitches (or Slow Redraw Slice)
+                    val cx = canvasSize.width * 0.5f + state.panMm.x * pxPerMm
+                    val cy = canvasSize.height * 0.5f + state.panMm.y * pxPerMm
                     if (state.slowRedraw.active) {
                         drawSlowRedrawStitches(
                             objects = doc.objects,
@@ -489,11 +595,11 @@ fun EmbroideryCanvasViewport(
                             limitIndex = state.slowRedraw.currentStitchIndex,
                             trueView = state.view.trueView,
                             pxPerMm = pxPerMm,
+                            originX = cx,
+                            originY = cy,
                             mmToPx = ::mmToPx
                         )
                     } else {
-                        val cx = canvasSize.width * 0.5f + state.panMm.x * pxPerMm
-                        val cy = canvasSize.height * 0.5f + state.panMm.y * pxPerMm
                         for (obj in doc.objects) {
                             if (!obj.visible) continue
                             val threadColor = colorMap[obj.colorIndex] ?: Color(0xFF1D4ED8)
@@ -511,6 +617,17 @@ fun EmbroideryCanvasViewport(
                                 mmToPx = ::mmToPx
                             )
                         }
+                    }
+
+                    // 4b. Design Start / End Markers
+                    if (state.view.showStartEndMarkers && doc.objects.any { it.visible && it.cachedStitches.isNotEmpty() }) {
+                        drawStartEndMarkers(
+                            startPt = doc.effectiveStartPoint,
+                            endPt = doc.effectiveEndPoint,
+                            arabicUi = state.arabicUi,
+                            mmToPx = ::mmToPx,
+                            textMeasurer = textMeasurer
+                        )
                     }
 
                     // 5. Selection Bounding Box & Handles OR Reshape Nodes
@@ -535,11 +652,49 @@ fun EmbroideryCanvasViewport(
                         drawPrimitivePreview(state.activeTool, ps, pe, ::mmToPx)
                     }
 
+                    // 7b. Zoom Marquee Box Preview
+                    val zs = zoomBoxStartMm
+                    val ze = zoomBoxEndMm
+                    if (zs != null && ze != null) {
+                        val ztl = mmToPx(PointMm(min(zs.x, ze.x), min(zs.y, ze.y)))
+                        val zbr = mmToPx(PointMm(max(zs.x, ze.x), max(zs.y, ze.y)))
+                        drawRect(
+                            color = Color(0xFF06B6D4).copy(alpha = 0.14f),
+                            topLeft = ztl,
+                            size = Size(zbr.x - ztl.x, zbr.y - ztl.y)
+                        )
+                        drawRect(
+                            color = Color(0xFF06B6D4),
+                            topLeft = ztl,
+                            size = Size(zbr.x - ztl.x, zbr.y - ztl.y),
+                            style = Stroke(width = 2.0f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f)))
+                        )
+                    }
+
+                    // 7c. Select-Part Isolation Box Preview
+                    val pbs = partBoxStartMm
+                    val pbe = partBoxEndMm
+                    if (pbs != null && pbe != null) {
+                        val ptl = mmToPx(PointMm(min(pbs.x, pbe.x), min(pbs.y, pbe.y)))
+                        val pbr = mmToPx(PointMm(max(pbs.x, pbe.x), max(pbs.y, pbe.y)))
+                        drawRect(
+                            color = StudioAmber.copy(alpha = 0.18f),
+                            topLeft = ptl,
+                            size = Size(pbr.x - ptl.x, pbr.y - ptl.y)
+                        )
+                        drawRect(
+                            color = StudioAmber,
+                            topLeft = ptl,
+                            size = Size(pbr.x - ptl.x, pbr.y - ptl.y),
+                            style = Stroke(width = 2.4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 5f)))
+                        )
+                    }
+
                     // 8. Measure Ruler Overlay
                     val ms = state.measureStart
                     val me = state.measureEnd
                     if (ms != null && me != null) {
-                        drawMeasureOverlay(ms, me, ::mmToPx, textMeasurer)
+                        drawMeasureOverlay(ms, me, state.arabicUi, ::mmToPx, textMeasurer)
                     }
                 }
 
@@ -589,7 +744,7 @@ fun EmbroideryCanvasViewport(
                                 onClick = onUndoDraftPoint,
                                 modifier = Modifier.height(36.dp)
                             ) {
-                                Icon(Icons.Default.Undo, contentDescription = if (ar) "تراجع نقطة" else "Undo point", modifier = Modifier.width(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = if (ar) "تراجع نقطة" else "Undo point", modifier = Modifier.width(16.dp))
                             }
                             Spacer(Modifier.width(6.dp))
                             FilledTonalButton(
@@ -610,6 +765,94 @@ fun EmbroideryCanvasViewport(
                                 Icon(Icons.Default.Check, contentDescription = if (ar) "توليد الغرز" else "Generate Stitches", modifier = Modifier.width(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(if (ar) "تطبيق" else "Enter", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                } else if (state.activeTool == ToolMode.SELECT_PART) {
+                    val ar = state.arabicUi
+                    val selObj = state.selectedObject
+                    val atLast = doc.startEndMode == StartEndMode.AT_LAST_STITCH
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .testTag("select_part_floating_bar"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                        tonalElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (selObj != null) {
+                                Text(
+                                    text = if (ar) "${selObj.stitchCount} غرزة • اسحبه للتحريك" else "${selObj.stitchCount} st • Drag to move",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(end = 8.dp)
+                                )
+                                Button(
+                                    onClick = onDeleteSelected,
+                                    colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .testTag("delete_isolated_part_btn")
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.width(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (ar) "حذف الجزء" else "Delete Part", style = MaterialTheme.typography.labelMedium)
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                FilledTonalButton(
+                                    onClick = onToggleKeepLastStitch,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (atLast) StudioSelectGreen else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (atLast) Color.White else MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .testTag("keep_last_stitch_toggle")
+                                ) {
+                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.width(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (ar) "بداية=آخر غرزة" else "S=E Last", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                FilledTonalButton(
+                                    onClick = onDeselectAll,
+                                    modifier = Modifier.height(36.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = if (ar) "إلغاء التحديد" else "Clear", modifier = Modifier.width(16.dp))
+                                }
+                            } else {
+                                Text(
+                                    text = if (ar) "اسحب مربعاً أو اضغط على أي جزء لتحديده" else "Drag a box or tap any part to isolate",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(end = 8.dp)
+                                )
+                                FilledTonalButton(
+                                    onClick = onBreakApartParts,
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .testTag("break_apart_parts_btn")
+                                ) {
+                                    Text(if (ar) "فك الأجزاء" else "Break Parts", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                FilledTonalButton(
+                                    onClick = onToggleKeepLastStitch,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (atLast) StudioSelectGreen else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (atLast) Color.White else MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier.height(36.dp)
+                                ) {
+                                    Text(if (ar) "بداية=آخر غرزة" else "S=E Last", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
@@ -907,6 +1150,8 @@ private fun DrawScope.drawSlowRedrawStitches(
     limitIndex: Int,
     trueView: Boolean,
     pxPerMm: Float,
+    originX: Float,
+    originY: Float,
     mmToPx: (PointMm) -> Offset
 ) {
     var consumed = 0
@@ -920,7 +1165,20 @@ private fun DrawScope.drawSlowRedrawStitches(
         if (consumed >= limitIndex) break
         val sliceCount = min(stitches.size, limitIndex - consumed)
         val sub = stitches.subList(0, sliceCount)
-        drawStitchList(sub, color, trueView, showNeedlePoints = false, showConnectors = true, pxPerMm = pxPerMm, mmToPx = mmToPx)
+        val paths = buildRenderPaths(sub)
+        drawEmbroideryObjectCached(
+            obj = obj,
+            paths = paths,
+            color = color,
+            trueView = trueView,
+            showNeedlePoints = false,
+            showConnectors = true,
+            showOutlines = false,
+            pxPerMm = pxPerMm,
+            originX = originX,
+            originY = originY,
+            mmToPx = mmToPx
+        )
         activeNeedleMm = PointMm(sub.last().x, sub.last().y)
         consumed += stitches.size
     }
@@ -931,6 +1189,59 @@ private fun DrawScope.drawSlowRedrawStitches(
         drawCircle(color = StudioHoopRed, radius = 10f, center = np, style = Stroke(width = 2.2f))
         drawLine(StudioHoopRed, Offset(np.x - 16f, np.y), Offset(np.x + 16f, np.y), strokeWidth = 1.5f)
         drawLine(StudioHoopRed, Offset(np.x, np.y - 16f), Offset(np.x, np.y + 16f), strokeWidth = 1.5f)
+    }
+}
+
+private fun DrawScope.drawStartEndMarkers(
+    startPt: PointMm?,
+    endPt: PointMm?,
+    arabicUi: Boolean,
+    mmToPx: (PointMm) -> Offset,
+    textMeasurer: TextMeasurer
+) {
+    val samePoint = startPt != null && endPt != null && hypot(startPt.x - endPt.x, startPt.y - endPt.y) < 0.25f
+    if (samePoint && startPt != null) {
+        val p = mmToPx(startPt)
+        val r = 9f
+        val diamond = Path().apply {
+            moveTo(p.x, p.y - r)
+            lineTo(p.x + r, p.y)
+            lineTo(p.x, p.y + r)
+            lineTo(p.x - r, p.y)
+            close()
+        }
+        drawPath(diamond, StudioSelectGreen.copy(alpha = 0.28f))
+        drawPath(diamond, StudioSelectGreen, style = Stroke(width = 2.2f))
+        drawLine(StudioHoopRed, Offset(p.x - 7f, p.y), Offset(p.x + 7f, p.y), strokeWidth = 2.2f)
+        drawLine(StudioHoopRed, Offset(p.x, p.y - 7f), Offset(p.x, p.y + 7f), strokeWidth = 2.2f)
+        drawText(
+            textMeasurer = textMeasurer,
+            text = if (arabicUi) "بداية=نهاية" else "S=E",
+            topLeft = Offset(p.x + 10f, p.y - 16f),
+            style = TextStyle(color = StudioSelectGreen, fontSize = 9.sp, fontFamily = JetBrainsMonoFontFamily)
+        )
+        return
+    }
+
+    if (startPt != null) {
+        val p = mmToPx(startPt)
+        val r = 7.5f
+        val diamond = Path().apply {
+            moveTo(p.x, p.y - r)
+            lineTo(p.x + r, p.y)
+            lineTo(p.x, p.y + r)
+            lineTo(p.x - r, p.y)
+            close()
+        }
+        drawPath(diamond, StudioSelectGreen.copy(alpha = 0.25f))
+        drawPath(diamond, StudioSelectGreen, style = Stroke(width = 2.0f))
+    }
+
+    if (endPt != null) {
+        val p = mmToPx(endPt)
+        drawLine(StudioHoopRed, Offset(p.x - 7f, p.y), Offset(p.x + 7f, p.y), strokeWidth = 2.2f)
+        drawLine(StudioHoopRed, Offset(p.x, p.y - 7f), Offset(p.x, p.y + 7f), strokeWidth = 2.2f)
+        drawCircle(StudioHoopRed, radius = 4.5f, center = p, style = Stroke(width = 1.6f))
     }
 }
 
@@ -1101,6 +1412,7 @@ private fun DrawScope.drawPrimitivePreview(
 private fun DrawScope.drawMeasureOverlay(
     a: PointMm,
     b: PointMm,
+    arabicUi: Boolean,
     mmToPx: (PointMm) -> Offset,
     textMeasurer: TextMeasurer
 ) {
@@ -1111,7 +1423,8 @@ private fun DrawScope.drawMeasureOverlay(
     drawCircle(StudioAngleOrange, 5f, pb)
     val dist = hypot(b.x - a.x, b.y - a.y)
     val angle = atan2(b.y - a.y, b.x - a.x) * 180f / PI.toFloat()
-    val label = "%.1f mm (%.0f°)".format(dist, angle)
+    val unit = if (arabicUi) "مم" else "mm"
+    val label = "%.1f $unit (%.0f°)".format(dist, angle)
     val mid = Offset((pa.x + pb.x) * 0.5f, (pa.y + pb.y) * 0.5f - 18f)
     drawText(
         textMeasurer = textMeasurer,

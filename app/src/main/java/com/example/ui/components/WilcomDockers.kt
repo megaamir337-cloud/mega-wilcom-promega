@@ -47,6 +47,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -254,6 +255,7 @@ fun ObjectPropertiesDocker(
     onMirrorV: () -> Unit,
     onRotate90: () -> Unit,
     onCenterToHoop: () -> Unit,
+    onOpenThinDensityDialog: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -316,7 +318,7 @@ fun ObjectPropertiesDocker(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     when (tabIndex) {
-                        0 -> StitchPropertiesTab(obj, ar, onUpdateParams)
+                        0 -> StitchPropertiesTab(obj, ar, onUpdateParams, onOpenThinDensityDialog)
                         1 -> UnderlayPropertiesTab(obj, ar, onUpdateParams)
                         else -> TransformPropertiesTab(obj, ar, onUpdateExactSize, onMirrorH, onMirrorV, onRotate90, onCenterToHoop)
                     }
@@ -330,7 +332,8 @@ fun ObjectPropertiesDocker(
 private fun StitchPropertiesTab(
     obj: EmbroideryObject,
     ar: Boolean,
-    onUpdateParams: ((StitchParams) -> StitchParams) -> Unit
+    onUpdateParams: ((StitchParams) -> StitchParams) -> Unit,
+    onOpenThinDensityDialog: () -> Unit
 ) {
     val p = obj.params
     Text(
@@ -359,15 +362,22 @@ private fun StitchPropertiesTab(
     val unitMm = if (ar) "مم" else "mm"
     LabeledSlider(
         title = if (ar) "الكثافة (المسافة مم)" else "Stitch Spacing (Density)",
-        valueLabel = "%.2f $unitMm".format(p.stitchSpacingMm),
+        valueFormatter = { "%.2f $unitMm".format(it) },
         value = p.stitchSpacingMm,
         range = 0.28f..2.00f,
         onValueChange = { v -> onUpdateParams { it.copy(stitchSpacingMm = v) } }
     )
 
+    FilledTonalButton(
+        onClick = onOpenThinDensityDialog,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(if (ar) "خف كثافة الغرز %..." else "Reduce Stitch Density %...")
+    }
+
     LabeledSlider(
         title = if (ar) "طول الغرزة" else "Stitch Length",
-        valueLabel = "%.1f $unitMm".format(p.stitchLengthMm),
+        valueFormatter = { "%.1f $unitMm".format(it) },
         value = p.stitchLengthMm,
         range = 1.5f..8.5f,
         onValueChange = { v -> onUpdateParams { it.copy(stitchLengthMm = v) } }
@@ -375,7 +385,7 @@ private fun StitchPropertiesTab(
 
     LabeledSlider(
         title = if (ar) "زاوية الغرزة" else "Stitch Angle",
-        valueLabel = "${p.stitchAngleDeg.roundToInt()}°",
+        valueFormatter = { "${it.roundToInt()}°" },
         value = p.stitchAngleDeg,
         range = 0f..180f,
         onValueChange = { v -> onUpdateParams { it.copy(stitchAngleDeg = v) } }
@@ -417,7 +427,7 @@ private fun StitchPropertiesTab(
 
     LabeledSlider(
         title = if (ar) "تعويض الشد (Pull Comp)" else "Pull Compensation",
-        valueLabel = "%.2f mm".format(p.pullCompMm),
+        valueFormatter = { "%.2f $unitMm".format(it) },
         value = p.pullCompMm,
         range = 0f..0.80f,
         onValueChange = { v -> onUpdateParams { it.copy(pullCompMm = v) } }
@@ -488,7 +498,7 @@ private fun UnderlayPropertiesTab(
 
     LabeledSlider(
         title = if (ar) "هامش البطانة الداخلي" else "Underlay Inset",
-        valueLabel = "%.1f mm".format(p.underlayInsetMm),
+        valueFormatter = { "%.1f ${if (ar) "مم" else "mm"}".format(it) },
         value = p.underlayInsetMm,
         range = 0.2f..2.5f,
         onValueChange = { v -> onUpdateParams { it.copy(underlayInsetMm = v) } }
@@ -556,19 +566,21 @@ private fun TransformPropertiesTab(
 @Composable
 private fun LabeledSlider(
     title: String,
-    valueLabel: String,
+    valueFormatter: (Float) -> String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit
 ) {
+    var draftValue by remember(value) { mutableFloatStateOf(value.coerceIn(range.start, range.endInclusive)) }
     Column {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            Text(valueLabel, style = MaterialTheme.typography.labelMedium, color = StudioCobalt)
+            Text(valueFormatter(draftValue), style = MaterialTheme.typography.labelMedium, color = StudioCobalt)
         }
         Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
+            value = draftValue,
+            onValueChange = { draftValue = it },
+            onValueChangeFinished = { onValueChange(draftValue) },
             valueRange = range
         )
     }

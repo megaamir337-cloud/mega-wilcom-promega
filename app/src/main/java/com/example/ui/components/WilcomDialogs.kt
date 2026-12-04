@@ -53,6 +53,7 @@ import com.example.engine.ThreadCatalog
 import com.example.model.DesignDocument
 import com.example.model.LetteringCurve
 import com.example.model.LetteringFontStyle
+import com.example.model.StartEndMode
 import com.example.model.StitchType
 import com.example.model.ThreadColor
 import com.example.ui.theme.StudioCobalt
@@ -473,6 +474,245 @@ fun BackdropActionDialog(
                     Text(if (arabicUi) "إلغاء" else "Cancel")
                 }
             }
+        }
+    )
+}
+
+@Composable
+fun ThinDensityDialog(
+    doc: DesignDocument,
+    hasSelection: Boolean,
+    selectedStitchesCount: Int,
+    arabicUi: Boolean,
+    onConfirm: (reductionPercent: Float, minStitchMm: Float, stripUnderlay: Boolean, wholeDesign: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var reductionPercent by remember { mutableFloatStateOf(20f) }
+    var minStitchMm by remember { mutableFloatStateOf(0.55f) }
+    var stripUnderlay by remember { mutableStateOf(true) }
+    var wholeDesign by remember { mutableStateOf(!hasSelection) }
+
+    val targetStitches = if (wholeDesign || !hasSelection) doc.totalStitches else selectedStitchesCount
+    val estAfter = (targetStitches * (1f - reductionPercent / 100f)).roundToInt().coerceAtLeast(1)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "خف كثافة الغرز" else "Reduce Stitch Density") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (arabicUi) {
+                        "تخفيف الغرز المتقاربة وزيادة المسافة بين السطور لتخفيف شد القماش وسرعة التشغيل."
+                    } else {
+                        "Increases stitch spacing and removes tiny micro-stitches to make embroidery lighter and faster."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (hasSelection) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChoiceChip(if (arabicUi) "كامل التصميم" else "Whole Design", wholeDesign) { wholeDesign = true }
+                        ChoiceChip(if (arabicUi) "الكائن المحدد" else "Selected Only", !wholeDesign) { wholeDesign = false }
+                    }
+                }
+                Text(
+                    text = "${if (arabicUi) "نسبة التخفيف" else "Reduction"}: ${reductionPercent.roundToInt()}%",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(value = reductionPercent, onValueChange = { reductionPercent = it }, valueRange = 10f..60f)
+
+                Text(
+                    text = "${if (arabicUi) "حذف الغرز الأصغر من" else "Filter Stitches <"}: ${"%.2f".format(minStitchMm)} ${if (arabicUi) "مم" else "mm"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(value = minStitchMm, onValueChange = { minStitchMm = it }, valueRange = 0.30f..1.50f)
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "تخفيف البطانة في النسب العالية" else "Trim underlay at high reduction",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    androidx.compose.material3.Switch(checked = stripUnderlay, onCheckedChange = { stripUnderlay = it })
+                }
+
+                InfoLine(
+                    if (arabicUi) "الغرز المتوقعة" else "Est. Stitches",
+                    "$targetStitches -> ~$estAfter"
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(reductionPercent, minStitchMm, stripUnderlay, wholeDesign); onDismiss() }) {
+                Text(if (arabicUi) "تطبيق الخف" else "Apply Reduction")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إلغاء" else "Cancel") }
+        }
+    )
+}
+
+@Composable
+fun SplitDesignDialog(
+    hasSelection: Boolean,
+    arabicUi: Boolean,
+    onConfirm: (verticalSplit: Boolean, splitSelectedOnly: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var verticalSplit by remember { mutableStateOf(true) }
+    var splitSelectedOnly by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "فصل التصميم مع الحفاظ على البداية والنهاية" else "Split Design (Keep Start & End)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (arabicUi) {
+                        "يقسم التصميم إلى جزأين متطابقين في المسار مع الحفاظ التام على نقطة البداية الأصلية في الجزء الأول ونقطة النهاية الأصلية في الجزء الثاني."
+                    } else {
+                        "Splits the design into 2 parts while strictly preserving the original Start Point on Part 1 and original End Point on Part 2."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(if (arabicUi) "اتجاه الفصل" else "Split Axis", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ChoiceChip(if (arabicUi) "فصل عمودي (يمين/يسار)" else "Vertical (Left/Right)", verticalSplit) { verticalSplit = true }
+                    ChoiceChip(if (arabicUi) "فصل أفقي (أعلى/أسفل)" else "Horizontal (Top/Bottom)", !verticalSplit) { verticalSplit = false }
+                }
+                if (hasSelection) {
+                    Text(if (arabicUi) "نطاق الفصل" else "Scope", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChoiceChip(if (arabicUi) "كامل التصميم (تبويبان)" else "Whole Design (2 Tabs)", !splitSelectedOnly) { splitSelectedOnly = false }
+                        ChoiceChip(if (arabicUi) "الكائن المحدد فقط" else "Selected Object Only", splitSelectedOnly) { splitSelectedOnly = true }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(verticalSplit, splitSelectedOnly); onDismiss() }) {
+                Text(if (arabicUi) "فصل التصميم" else "Split Now")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إلغاء" else "Cancel") }
+        }
+    )
+}
+
+@Composable
+fun StartEndDialog(
+    doc: DesignDocument,
+    arabicUi: Boolean,
+    onSelectMode: (StartEndMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val lastPt = doc.objects.lastOrNull { it.visible && it.cachedStitches.isNotEmpty() }
+        ?.cachedStitches?.lastOrNull()
+    val lastCoord = if (lastPt != null) "%.1f, %.1f ${if (arabicUi) "مم" else "mm"}".format(lastPt.x, lastPt.y) else "—"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "نقطة البداية والنهاية (Start / End)" else "Auto Start & End Settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (arabicUi) "حدد موضع بداية ونهاية الماكينة للتصميم:" else "Choose machine Start and End anchor coordinates:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                StartEndMode.entries.forEach { mode ->
+                    val active = doc.startEndMode == mode
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectMode(mode); onDismiss() },
+                        color = if (active) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = if (arabicUi) mode.labelAr else mode.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (mode == StartEndMode.AT_LAST_STITCH) {
+                                Text(
+                                    text = if (arabicUi) "الإحداثيات عند آخر غرزة: ($lastCoord)" else "Coordinate at last stitch: ($lastCoord)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إغلاق" else "Close") }
+        }
+    )
+}
+
+@Composable
+fun ZoomPresetsDialog(
+    currentZoom: Float,
+    arabicUi: Boolean,
+    onSelectPercent: (Int) -> Unit,
+    onZoomFit: () -> Unit,
+    onResetCenter: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draftPercent by remember { mutableFloatStateOf((currentZoom * 100f).coerceIn(35f, 800f)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "التحكم في الزوم والتقريب" else "Zoom Level & View") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${if (arabicUi) "نسبة الزوم" else "Zoom"}: ${draftPercent.roundToInt()}%",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Slider(
+                    value = draftPercent,
+                    onValueChange = { draftPercent = it },
+                    valueRange = 35f..600f
+                )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(50, 75, 100, 150, 200, 300, 400).forEach { pct ->
+                        ChoiceChip("$pct%", draftPercent.roundToInt() == pct) {
+                            draftPercent = pct.toFloat()
+                            onSelectPercent(pct)
+                            onDismiss()
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilledTonalButton(
+                        onClick = { onZoomFit(); onDismiss() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (arabicUi) "ملاءمة الشاشة" else "Zoom Fit")
+                    }
+                    FilledTonalButton(
+                        onClick = { onResetCenter(); onDismiss() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (arabicUi) "توسيط 100%" else "Center 100%")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSelectPercent(draftPercent.roundToInt()); onDismiss() }) {
+                Text(if (arabicUi) "تطبيق" else "Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إلغاء" else "Cancel") }
         }
     )
 }

@@ -744,4 +744,429 @@ object StitchEngine {
             PointMm(center.x + x * scale, center.y + y * scale)
         }
     }
+
+    /**
+     * O(N) fast translation during drag gestures without recomputing polygon scanlines.
+     */
+    fun translateObjectFast(obj: EmbroideryObject, dx: Float, dy: Float): EmbroideryObject {
+        return obj.copy(
+            geometry = translateGeometry(obj.geometry, dx, dy),
+            entryPoint = obj.entryPoint?.let { PointMm(it.x + dx, it.y + dy) },
+            exitPoint = obj.exitPoint?.let { PointMm(it.x + dx, it.y + dy) },
+            cachedStitches = obj.cachedStitches.map { s -> s.copy(x = s.x + dx, y = s.y + dy) }
+        )
+    }
+
+    /**
+     * Reduces stitch density by [reductionPercent] (e.g. 10..60%) and filters micro-stitches shorter than [minStitchMm].
+     * Works on both parametric vector objects and raw imported DST stitch blocks.
+     */
+    fun thinObjectDensity(
+        obj: EmbroideryObject,
+        reductionPercent: Float,
+        minStitchMm: Float = 0.55f,
+        stripUnderlayIfAggressive: Boolean = true
+    ): EmbroideryObject {
+        val pct = reductionPercent.coerceIn(5f, 70f)
+        if (obj.geometry is ObjectGeometry.RawStitchBlock) {
+            val raw = obj.geometry.stitches
+            if (raw.size <= 3) return obj
+            val kept = mutableListOf<PointMm>()
+            kept.add(raw.first())
+            // Keep vertices separated by at least effectiveMinMm and decimate dense passes
+            val effectiveMinMm = max(minStitchMm, 0.35f + (pct / 100f) * 1.45f)
+            val skipStride = if (pct >= 45f) 3 else if (pct >= 25f) 2 else 1
+            var sinceKept = 0
+            for (i in 1 until raw.size - 1) {
+                val prev = kept.last()
+                val cur = raw[i]
+                val dist = hypot(cur.x - prev.x, cur.y - prev.y)
+                sinceKept++
+                if (dist >= effectiveMinMm && (skipStride == 1 || sinceKept >= skipStride || dist >= 3.0f)) {
+                    kept.add(cur)
+                    sinceKept = 0
+                }
+            }
+            kept.add(raw.last())
+            val newGeom = ObjectGeometry.RawStitchBlock(kept)
+            return regenerate(obj.copy(geometry = newGeom))
+        }
+
+        val scaleFactor = 1f / (1f - pct / 100f)
+        val newSpacing = (obj.params.stitchSpacingMm * scaleFactor).coerceIn(0.30f, 2.50f)
+        val newLength = if (obj.params.stitchType == StitchType.RUN || obj.params.stitchType == StitchType.TRIPLE_RUN) {
+            (obj.params.stitchLengthMm * (1f + pct / 180f)).coerceIn(1.5f, 9.0f)
+        } else {
+            obj.params.stitchLengthMm
+        }
+        val newUnderlay1 = if (stripUnderlayIfAggressive && pct >= 40f) {
+            UnderlayType.NONE
+        } else {
+            obj.params.underlay1
+        }
+        val newUnderlay2 = if (stripUnderlayIfAggressive && pct >= 25f) {
+            UnderlayType.NONE
+        } else {
+            obj.params.underlay2
+        }
+        return regenerate(
+            obj.copy(
+                params = obj.params.copy(
+                    stitchSpacingMm = newSpacing,
+                    stitchLengthMm = newLength,
+                    underlay1 = newUnderlay1,
+                    underlay2 = newUnderlay2
+                )
+            )
+        )
+    }
+
+    /**
+     * Splits an EmbroideryObject or RawStitchBlock into two halves along [verticalSplit] axis
+     * while preserving the exact original entryPoint on Part 1 and exitPoint on Part 2.
+     */
+    fun splitObjectPreservingStartEnd(
+        obj: EmbroideryObject,
+        verticalSplit: Boolean,
+        splitCoordMm: Float,
+        part1Suffix: String,
+        part2Suffix: String
+    ): Pair<EmbroideryObject?, EmbroideryObject?> {
+        val stitches = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
+        if (stitches.size < 4) return obj to null
+
+        val originalStart = obj.entryPoint ?: PointMm(stitches.first().x, stitches.first().y)
+        val originalEnd = obj.exitPoint ?: PointMm(stitches.last().x, stitches.last().y)
+
+        val part1Pts = mutableListOf<PointMm>()
+        val part2Pts = mutableListOf<PointMm>()
+        for (s in stitches) {
+            val v = if (verticalSplit) s.x else s.y
+            if (v <= splitCoordMm) {
+                part1Pts.add(PointMm(s.x, s.y))
+            } else {
+                part2Pts.add(PointMm(s.x, s.y))
+            }
+        }
+
+        if (part1Pts.size < 2) return null to obj
+        if (part2Pts.size < 2) return obj to null
+
+        // Preserve original start on Part 1 and original end on Part 2
+        val p1 = regenerate(
+            EmbroideryObject(
+                id = "${obj.id}_p1",
+                name = "${obj.name} $part1Suffix",
+                toolLabel = obj.toolLabel,
+                colorIndex = obj.colorIndex,
+                geometry = ObjectGeometry.RawStitchBlock(part1Pts),
+                params = obj.params.copy(stitchType = StitchType.RUN),
+                entryPoint = originalStart,
+                exitPoint = part1Pts.last(),
+                visible = obj.visible,
+                locked = obj.locked
+            )
+        )
+        val p2 = regenerate(
+            EmbroideryObject(
+                id = "${obj.id}_p2",
+                name = "${obj.name} $part2Suffix",
+                toolLabel = obj.toolLabel,
+                colorIndex = obj.colorIndex,
+                geometry = ObjectGeometry.RawStitchBlock(part2Pts),
+                params = obj.params.copy(stitchType = StitchType.RUN),
+                entryPoint = part2Pts.first(),
+                exitPoint = originalEnd,
+                visible = obj.visible,
+                locked = obj.locked
+            )
+        )
+        return p1 to p2
+    }
+
+    /**
+     * Splits an entire DesignDocument into Part 1 & Part 2 (e.g. for multi-hoop or separate sections),
+     * preserving the original Start Point on Part 1 and End Point on Part 2.
+     */
+    fun splitDesignPreservingStartEnd(
+        doc: com.example.model.DesignDocument,
+        verticalSplit: Boolean,
+        splitAtCenter: Boolean = true,
+        arabicUi: Boolean = true
+    ): Pair<com.example.model.DesignDocument, com.example.model.DesignDocument> {
+        val bounds = doc.bounds
+        val splitCoord = if (splitAtCenter) {
+            if (verticalSplit) bounds.centerX else bounds.centerY
+        } else 0f
+
+        val originalStart = doc.effectiveStartPoint
+        val originalEnd = doc.effectiveEndPoint
+
+        val part1Objs = mutableListOf<EmbroideryObject>()
+        val part2Objs = mutableListOf<EmbroideryObject>()
+
+        val suf1 = if (arabicUi) "(جزء ١)" else "(Part 1)"
+        val suf2 = if (arabicUi) "(جزء ٢)" else "(Part 2)"
+
+        for (obj in doc.objects) {
+            val b = boundsOfObject(obj)
+            val minV = if (verticalSplit) b.left else b.top
+            val maxV = if (verticalSplit) b.right else b.bottom
+            when {
+                maxV <= splitCoord -> part1Objs.add(obj)
+                minV >= splitCoord -> part2Objs.add(obj)
+                else -> {
+                    val (o1, o2) = splitObjectPreservingStartEnd(obj, verticalSplit, splitCoord, suf1, suf2)
+                    if (o1 != null) part1Objs.add(o1)
+                    if (o2 != null) part2Objs.add(o2)
+                }
+            }
+        }
+
+        val doc1Name = doc.name.substringBeforeLast(".") + (if (arabicUi) "_جزء1.EMB" else "_Part1.EMB")
+        val doc2Name = doc.name.substringBeforeLast(".") + (if (arabicUi) "_جزء2.EMB" else "_Part2.EMB")
+
+        val part1End = part1Objs.lastOrNull()?.cachedStitches?.lastOrNull()?.let { PointMm(it.x, it.y) }
+            ?: originalStart
+        val part2Start = part2Objs.firstOrNull()?.cachedStitches?.firstOrNull()?.let { PointMm(it.x, it.y) }
+            ?: originalEnd
+
+        val doc1 = doc.copy(
+            id = "${doc.id}_part1_${System.currentTimeMillis()}",
+            name = doc1Name,
+            objects = part1Objs,
+            startEndMode = com.example.model.StartEndMode.AUTO_FIRST_LAST,
+            startAnchor = originalStart,
+            endAnchor = part1End,
+            isDirty = true
+        )
+        val doc2 = doc.copy(
+            id = "${doc.id}_part2_${System.currentTimeMillis()}",
+            name = doc2Name,
+            objects = part2Objs,
+            startEndMode = com.example.model.StartEndMode.AUTO_FIRST_LAST,
+            startAnchor = part2Start,
+            endAnchor = originalEnd,
+            isDirty = true
+        )
+        return doc1 to doc2
+    }
+
+    /**
+     * Sets both Start (Entry) and End (Exit) points of the design to the exact coordinate of the last stitch.
+     */
+    fun applyStartEndAtLastStitch(doc: com.example.model.DesignDocument): com.example.model.DesignDocument {
+        val visibleObjs = doc.objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
+        if (visibleObjs.isEmpty()) return doc
+        val lastStitch = visibleObjs.last().cachedStitches.lastOrNull { it.kind == StitchKind.NORMAL }
+            ?: visibleObjs.last().cachedStitches.last()
+        val lastPt = PointMm(lastStitch.x, lastStitch.y)
+
+        val updatedObjects = doc.objects.mapIndexed { idx, obj ->
+            when {
+                obj.id == visibleObjs.first().id && obj.id == visibleObjs.last().id ->
+                    obj.copy(entryPoint = lastPt, exitPoint = lastPt)
+                obj.id == visibleObjs.first().id ->
+                    obj.copy(entryPoint = lastPt)
+                obj.id == visibleObjs.last().id ->
+                    obj.copy(exitPoint = lastPt)
+                else -> obj
+            }
+        }
+
+        return doc.copy(
+            objects = updatedObjects,
+            startEndMode = com.example.model.StartEndMode.AT_LAST_STITCH,
+            startAnchor = lastPt,
+            endAnchor = lastPt,
+            isDirty = true
+        )
+    }
+
+    fun applyStartEndMode(
+        doc: com.example.model.DesignDocument,
+        mode: com.example.model.StartEndMode
+    ): com.example.model.DesignDocument {
+        return when (mode) {
+            com.example.model.StartEndMode.AT_LAST_STITCH -> applyStartEndAtLastStitch(doc)
+            com.example.model.StartEndMode.CENTER_HOOP -> {
+                val center = PointMm(0f, 0f)
+                doc.copy(
+                    startEndMode = mode,
+                    startAnchor = center,
+                    endAnchor = center,
+                    isDirty = true
+                )
+            }
+            com.example.model.StartEndMode.AUTO_FIRST_LAST -> {
+                doc.copy(
+                    startEndMode = mode,
+                    startAnchor = null,
+                    endAnchor = null,
+                    objects = doc.objects.map { it.copy(entryPoint = null, exitPoint = null) },
+                    isDirty = true
+                )
+            }
+        }
+    }
+
+    /**
+     * Synchronizes startAnchor and endAnchor whenever objects change.
+     * When startEndMode == AT_LAST_STITCH, guarantees both Start and End remain pinned
+     * to the actual current last stitch of the remaining/moved drawing.
+     */
+    fun syncStartEndAnchors(doc: com.example.model.DesignDocument): com.example.model.DesignDocument {
+        if (doc.startEndMode != com.example.model.StartEndMode.AT_LAST_STITCH) return doc
+        val lastPt = doc.currentLastStitch
+        return doc.copy(
+            startAnchor = lastPt,
+            endAnchor = lastPt
+        )
+    }
+
+    /**
+     * Splits an object into separate sub-objects wherever stitches jump by >= [jumpGapMm]
+     * or contain explicit JUMP/TRIM commands.
+     */
+    fun splitObjectIntoJumpParts(
+        obj: EmbroideryObject,
+        jumpGapMm: Float = 5.0f,
+        arabicUi: Boolean = true
+    ): List<EmbroideryObject> {
+        val stitches = obj.cachedStitches
+        if (stitches.size < 4) return listOf(obj)
+
+        val clusters = mutableListOf<MutableList<PointMm>>()
+        var current = mutableListOf<PointMm>()
+
+        for (i in stitches.indices) {
+            val s = stitches[i]
+            val p = PointMm(s.x, s.y)
+            if (s.kind == StitchKind.JUMP || s.kind == StitchKind.TRIM) {
+                if (current.size >= 2) {
+                    clusters.add(current)
+                    current = mutableListOf()
+                }
+                continue
+            }
+            if (current.isNotEmpty()) {
+                val prev = current.last()
+                val d = hypot(p.x - prev.x, p.y - prev.y)
+                if (d >= jumpGapMm && current.size >= 2) {
+                    clusters.add(current)
+                    current = mutableListOf()
+                }
+            }
+            current.add(p)
+        }
+        if (current.size >= 2) {
+            clusters.add(current)
+        }
+
+        if (clusters.size <= 1) return listOf(obj)
+
+        val labelPrefix = if (arabicUi) "جزء" else "Part"
+        return clusters.mapIndexed { idx, pts ->
+            regenerate(
+                EmbroideryObject(
+                    id = "${obj.id}_sub_${idx + 1}_${System.nanoTime()}",
+                    name = "${obj.name} ($labelPrefix ${idx + 1})",
+                    toolLabel = obj.toolLabel,
+                    colorIndex = obj.colorIndex,
+                    geometry = ObjectGeometry.RawStitchBlock(pts),
+                    params = obj.params.copy(stitchType = StitchType.RUN),
+                    visible = obj.visible,
+                    locked = obj.locked
+                )
+            )
+        }
+    }
+
+    data class PartExtractionResult(
+        val remainingObjects: List<EmbroideryObject>,
+        val isolatedPart: EmbroideryObject
+    )
+
+    /**
+     * Extracts stitches inside [rect] from [obj] into an independent [isolatedPart] object,
+     * keeping all outside contiguous segments clean without bridging lines across the removed region.
+     * Returns null if [obj] has no stitches inside [rect] or if the entire object is already inside [rect].
+     */
+    fun extractPartInRect(
+        obj: EmbroideryObject,
+        rect: RectMm,
+        partName: String
+    ): PartExtractionResult? {
+        val stitches = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
+        if (stitches.size < 2) return null
+
+        val insideFlags = stitches.map { s ->
+            s.x in rect.left..rect.right && s.y in rect.top..rect.bottom
+        }
+        val insideCount = insideFlags.count { it }
+        if (insideCount == 0 || insideCount == stitches.size) return null
+
+        val insideSegments = mutableListOf<List<PointMm>>()
+        val outsideSegments = mutableListOf<List<PointMm>>()
+
+        var curPts = mutableListOf<PointMm>()
+        var curInside = insideFlags.first()
+
+        for (i in stitches.indices) {
+            val s = stitches[i]
+            val p = PointMm(s.x, s.y)
+            val isIn = insideFlags[i]
+            if (isIn == curInside) {
+                curPts.add(p)
+            } else {
+                if (curPts.size >= 2) {
+                    if (curInside) insideSegments.add(curPts) else outsideSegments.add(curPts)
+                }
+                curPts = mutableListOf(p)
+                curInside = isIn
+            }
+        }
+        if (curPts.size >= 2) {
+            if (curInside) insideSegments.add(curPts) else outsideSegments.add(curPts)
+        }
+
+        if (insideSegments.isEmpty()) return null
+
+        // Build isolated part stitches: flatten inside segments, or stitch them sequentially
+        val isolatedStitches = insideSegments.flatten()
+        if (isolatedStitches.size < 2) return null
+
+        val isolatedObj = regenerate(
+            EmbroideryObject(
+                id = "${obj.id}_part_${System.nanoTime()}",
+                name = partName,
+                toolLabel = obj.toolLabel,
+                colorIndex = obj.colorIndex,
+                geometry = ObjectGeometry.RawStitchBlock(isolatedStitches),
+                params = obj.params.copy(stitchType = StitchType.RUN),
+                visible = obj.visible,
+                locked = false
+            )
+        )
+
+        val remainingObjs = outsideSegments.mapIndexed { idx, seg ->
+            regenerate(
+                EmbroideryObject(
+                    id = if (idx == 0) obj.id else "${obj.id}_rem_${idx}_${System.nanoTime()}",
+                    name = obj.name,
+                    toolLabel = obj.toolLabel,
+                    colorIndex = obj.colorIndex,
+                    geometry = ObjectGeometry.RawStitchBlock(seg),
+                    params = obj.params.copy(stitchType = StitchType.RUN),
+                    visible = obj.visible,
+                    locked = obj.locked
+                )
+            )
+        }
+
+        return PartExtractionResult(
+            remainingObjects = remainingObjs,
+            isolatedPart = isolatedObj
+        )
+    }
 }

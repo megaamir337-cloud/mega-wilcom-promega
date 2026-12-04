@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.CanvasFabric
 import com.example.model.MachineFormat
+import com.example.model.ToolMode
 import com.example.ui.components.BackdropActionDialog
 import com.example.ui.components.BottomPaletteAndStatusBar
 import com.example.ui.components.ColorObjectListDocker
@@ -56,9 +57,13 @@ import com.example.ui.components.MonogramDialog
 import com.example.ui.components.ObjectPropertiesDocker
 import com.example.ui.components.ProductionWorksheetDialog
 import com.example.ui.components.SavedDesignsDialog
+import com.example.ui.components.SplitDesignDialog
 import com.example.ui.components.StandardAndViewToolbar
+import com.example.ui.components.StartEndDialog
+import com.example.ui.components.ThinDensityDialog
 import com.example.ui.components.ThreadChartPickerDialog
 import com.example.ui.components.WilcomMenuBar
+import com.example.ui.components.ZoomPresetsDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,6 +86,10 @@ fun WilcomStudioScreen(
     var showFabricDialog by remember { mutableStateOf(false) }
     var showSavedDialog by remember { mutableStateOf(false) }
     var showThreadChartDialog by remember { mutableStateOf(false) }
+    var showThinDensityDialog by remember { mutableStateOf(false) }
+    var showSplitDesignDialog by remember { mutableStateOf(false) }
+    var showStartEndDialog by remember { mutableStateOf(false) }
+    var showZoomDialog by remember { mutableStateOf(false) }
     var pendingBackdropBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pendingExportKind by remember { mutableStateOf("dst") }
 
@@ -226,13 +235,21 @@ fun WilcomStudioScreen(
                 onToggleNeedlePoints = { viewModel.updateView { it.copy(showNeedlePoints = !it.showNeedlePoints) } },
                 onToggleConnectors = { viewModel.updateView { it.copy(showConnectors = !it.showConnectors) } },
                 onToggleRulers = { viewModel.updateView { it.copy(showRulers = !it.showRulers) } },
+                onToggleStartEndMarkers = { viewModel.updateView { it.copy(showStartEndMarkers = !it.showStartEndMarkers) } },
                 onCycleFabric = {
                     val values = CanvasFabric.entries
                     val next = values[(values.indexOf(state.view.canvasFabric) + 1) % values.size]
                     viewModel.updateView { it.copy(canvasFabric = next) }
                 },
                 onToggleSlowRedraw = { viewModel.toggleSlowRedraw() },
+                onShowZoomDialog = { showZoomDialog = true },
+                onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
+                onBreakApartParts = { viewModel.breakApartIntoParts() },
                 onConvertStitchType = { st -> viewModel.updateSelectedStitchParams { it.copy(stitchType = st) } },
+                onShowThinDensityDialog = { showThinDensityDialog = true },
+                onShowSplitDesignDialog = { showSplitDesignDialog = true },
+                onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() },
+                onShowStartEndDialog = { showStartEndDialog = true },
                 onMirrorH = { viewModel.mirrorSelected(horizontal = true) },
                 onMirrorV = { viewModel.mirrorSelected(horizontal = false) },
                 onRotate90 = { viewModel.rotateSelected(90f) },
@@ -276,7 +293,13 @@ fun WilcomStudioScreen(
                 onToggleSlowRedraw = { viewModel.toggleSlowRedraw() },
                 onZoomIn = { viewModel.zoomIn() },
                 onZoomOut = { viewModel.zoomOut() },
-                onZoomFit = { viewModel.zoomToFit() }
+                onZoomFit = { viewModel.zoomToFit() },
+                onShowZoomDialog = { showZoomDialog = true },
+                onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
+                onBreakApartParts = { viewModel.breakApartIntoParts() },
+                onShowThinDensityDialog = { showThinDensityDialog = true },
+                onShowSplitDesignDialog = { showSplitDesignDialog = true },
+                onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() }
             )
             HorizontalDivider()
 
@@ -324,7 +347,17 @@ fun WilcomStudioScreen(
                                 viewModel.updateReshapeNode(objId, isRailB, idx, pt)
                             },
                             onAddPrimitive = { tool, p1, p2 -> viewModel.addDrawnPrimitive(tool, p1, p2) },
-                            onMeasureSegment = { a, b -> viewModel.setMeasureSegment(a, b) }
+                            onMeasureSegment = { a, b -> viewModel.setMeasureSegment(a, b) },
+                            onZoomBox = { p1, p2, wPx, hPx, baseScale ->
+                                viewModel.zoomToRect(p1, p2, wPx, hPx, baseScale)
+                            },
+                            onSelectPartBox = { p1, p2 ->
+                                viewModel.selectOrIsolatePartInRect(p1, p2)
+                            },
+                            onDeleteSelected = { viewModel.deleteSelected() },
+                            onBreakApartParts = { viewModel.breakApartIntoParts() },
+                            onToggleKeepLastStitch = { viewModel.toggleKeepStartEndAtLastStitch() },
+                            onDeselectAll = { viewModel.deselectAll() }
                         )
 
                         // On compact portrait screens, dockers slide over right edge
@@ -356,6 +389,7 @@ fun WilcomStudioScreen(
                                         onMirrorV = { viewModel.mirrorSelected(false) },
                                         onRotate90 = { viewModel.rotateSelected(90f) },
                                         onCenterToHoop = { viewModel.alignSelectedToHoop() },
+                                        onOpenThinDensityDialog = { showThinDensityDialog = true },
                                         onClose = { viewModel.updateDockers { it.copy(objectProperties = false) } }
                                     )
                                 }
@@ -387,6 +421,7 @@ fun WilcomStudioScreen(
                                 onMirrorV = { viewModel.mirrorSelected(false) },
                                 onRotate90 = { viewModel.rotateSelected(90f) },
                                 onCenterToHoop = { viewModel.alignSelectedToHoop() },
+                                onOpenThinDensityDialog = { showThinDensityDialog = true },
                                 onClose = { viewModel.updateDockers { it.copy(objectProperties = false) } }
                             )
                         }
@@ -408,7 +443,9 @@ fun WilcomStudioScreen(
                 onTogglePlayPauseSlowRedraw = { viewModel.togglePlayPauseSlowRedraw() },
                 onStopSlowRedraw = { viewModel.stopSlowRedraw() },
                 onScrubSlowRedraw = { viewModel.scrubSlowRedraw(it) },
-                onChangeSlowRedrawSpeed = { viewModel.setSlowRedrawSpeed(it) }
+                onChangeSlowRedrawSpeed = { viewModel.setSlowRedrawSpeed(it) },
+                onOpenZoomDialog = { showZoomDialog = true },
+                onOpenStartEndDialog = { showStartEndDialog = true }
             )
         }
     }
@@ -480,6 +517,53 @@ fun WilcomStudioScreen(
             arabicUi = state.arabicUi,
             onAddThread = { viewModel.addThreadToPalette(it) },
             onDismiss = { showThreadChartDialog = false }
+        )
+    }
+
+    if (showThinDensityDialog) {
+        val selStitches = state.activeDoc.objects
+            .filter { it.id in state.selectedObjectIds }
+            .sumOf { it.stitchCount }
+        ThinDensityDialog(
+            doc = state.activeDoc,
+            hasSelection = state.selectedObjectIds.isNotEmpty(),
+            selectedStitchesCount = selStitches,
+            arabicUi = state.arabicUi,
+            onConfirm = { pct, minMm, strip, whole ->
+                viewModel.thinDensity(pct, minMm, strip, whole)
+            },
+            onDismiss = { showThinDensityDialog = false }
+        )
+    }
+
+    if (showSplitDesignDialog) {
+        SplitDesignDialog(
+            hasSelection = state.selectedObject != null,
+            arabicUi = state.arabicUi,
+            onConfirm = { vert, selOnly ->
+                viewModel.splitDesignPreservingStartEnd(vert, selOnly)
+            },
+            onDismiss = { showSplitDesignDialog = false }
+        )
+    }
+
+    if (showStartEndDialog) {
+        StartEndDialog(
+            doc = state.activeDoc,
+            arabicUi = state.arabicUi,
+            onSelectMode = { mode -> viewModel.setStartEndMode(mode) },
+            onDismiss = { showStartEndDialog = false }
+        )
+    }
+
+    if (showZoomDialog) {
+        ZoomPresetsDialog(
+            currentZoom = state.zoom,
+            arabicUi = state.arabicUi,
+            onSelectPercent = { pct -> viewModel.setZoomPercent(pct) },
+            onZoomFit = { viewModel.zoomToFit() },
+            onResetCenter = { viewModel.zoom100() },
+            onDismiss = { showZoomDialog = false }
         )
     }
 

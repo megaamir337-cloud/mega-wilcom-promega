@@ -193,6 +193,100 @@ object DstCodec {
         return blocks
     }
 
+    data class DstDecodedPart(
+        val colorBlockIndex: Int,
+        val stitches: List<PointMm>
+    )
+
+    /**
+     * Decodes a DST file into separate jump-delimited sub-parts grouped by color stop,
+     * allowing users to select, move, or delete individual motifs inside a single color layer.
+     */
+    fun decodeDstParts(bytes: ByteArray, jumpSplitThresholdMm: Float = 4.5f): List<DstDecodedPart> {
+        if (bytes.size <= 512) return emptyList()
+        val parts = mutableListOf<DstDecodedPart>()
+        var currentStitches = mutableListOf<PointMm>()
+        var colorIndex = 0
+        var x = 0f
+        var y = 0f
+        var inJumpChain = false
+        var jumpStartX = 0f
+        var jumpStartY = 0f
+
+        var i = 512
+        while (i + 2 < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val b1 = bytes[i + 1].toInt() and 0xFF
+            val b2 = bytes[i + 2].toInt() and 0xFF
+            i += 3
+
+            if (b0 == 0x00 && b1 == 0x00 && b2 == 0xF3) break
+            if ((b2 and 0xC3) == 0xC3) {
+                if (currentStitches.size >= 2) {
+                    parts.add(DstDecodedPart(colorIndex, currentStitches))
+                }
+                currentStitches = mutableListOf()
+                colorIndex++
+                inJumpChain = false
+                continue
+            }
+
+            var dx = 0
+            var dy = 0
+            if ((b0 and 0x01) != 0) dx += 1
+            if ((b0 and 0x02) != 0) dx -= 1
+            if ((b0 and 0x04) != 0) dx += 9
+            if ((b0 and 0x08) != 0) dx -= 9
+            if ((b1 and 0x01) != 0) dx += 3
+            if ((b1 and 0x02) != 0) dx -= 3
+            if ((b1 and 0x04) != 0) dx += 27
+            if ((b1 and 0x08) != 0) dx -= 27
+            if ((b2 and 0x04) != 0) dx += 81
+            if ((b2 and 0x08) != 0) dx -= 81
+
+            if ((b0 and 0x80) != 0) dy += 1
+            if ((b0 and 0x40) != 0) dy -= 1
+            if ((b0 and 0x20) != 0) dy += 9
+            if ((b0 and 0x10) != 0) dy -= 9
+            if ((b1 and 0x80) != 0) dy += 3
+            if ((b1 and 0x40) != 0) dy -= 3
+            if ((b1 and 0x20) != 0) dy += 27
+            if ((b1 and 0x10) != 0) dy -= 27
+            if ((b2 and 0x20) != 0) dy += 81
+            if ((b2 and 0x10) != 0) dy -= 81
+
+            val isJump = (b2 and 0x80) != 0
+            val nextX = x + dx / 10f
+            val nextY = y - dy / 10f
+
+            if (isJump) {
+                if (!inJumpChain) {
+                    inJumpChain = true
+                    jumpStartX = x
+                    jumpStartY = y
+                }
+                x = nextX
+                y = nextY
+            } else {
+                if (inJumpChain) {
+                    val jumpDist = kotlin.math.hypot(x - jumpStartX, y - jumpStartY)
+                    if (jumpDist >= jumpSplitThresholdMm && currentStitches.size >= 2) {
+                        parts.add(DstDecodedPart(colorIndex, currentStitches))
+                        currentStitches = mutableListOf()
+                    }
+                    inJumpChain = false
+                }
+                x = nextX
+                y = nextY
+                currentStitches.add(PointMm(x, y))
+            }
+        }
+        if (currentStitches.size >= 2) {
+            parts.add(DstDecodedPart(colorIndex, currentStitches))
+        }
+        return parts
+    }
+
     fun encodeExp(stitches: List<StitchPoint>): ByteArray {
         val out = ByteArrayOutputStream()
         var curX = 0

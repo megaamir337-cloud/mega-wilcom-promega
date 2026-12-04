@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.BorderOuter
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -81,11 +82,13 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.example.model.CanvasFabric
+import com.example.model.StartEndMode
 import com.example.model.StitchType
 import com.example.model.ToolMode
 import com.example.ui.WilcomUiState
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCobalt
+import kotlin.math.roundToInt
 
 @Composable
 fun WilcomMenuBar(
@@ -111,9 +114,17 @@ fun WilcomMenuBar(
     onToggleNeedlePoints: () -> Unit,
     onToggleConnectors: () -> Unit,
     onToggleRulers: () -> Unit,
+    onToggleStartEndMarkers: () -> Unit,
     onCycleFabric: () -> Unit,
     onToggleSlowRedraw: () -> Unit,
+    onShowZoomDialog: () -> Unit,
+    onSelectPartTool: () -> Unit,
+    onBreakApartParts: () -> Unit,
     onConvertStitchType: (StitchType) -> Unit,
+    onShowThinDensityDialog: () -> Unit,
+    onShowSplitDesignDialog: () -> Unit,
+    onStartEndAtLastStitch: () -> Unit,
+    onShowStartEndDialog: () -> Unit,
     onMirrorH: () -> Unit,
     onMirrorV: () -> Unit,
     onRotate90: () -> Unit,
@@ -165,6 +176,8 @@ fun WilcomMenuBar(
             DropdownMenuItem(text = { Text(if (ar) "لصق" else "Paste") }, onClick = { closeAndRun(onPaste) })
             DropdownMenuItem(text = { Text(if (ar) "تكرار" else "Duplicate") }, onClick = { closeAndRun(onDuplicate) })
             DropdownMenuItem(text = { Text(if (ar) "تحديد الكل" else "Select All") }, onClick = { closeAndRun(onSelectAll) })
+            DropdownMenuItem(text = { Text(if (ar) "تحديد جزء منفرد (صندوق/ضغط)" else "Select Individual Part") }, onClick = { closeAndRun(onSelectPartTool) })
+            DropdownMenuItem(text = { Text(if (ar) "فك الأجزاء المنفصلة" else "Break Apart Jump Parts") }, onClick = { closeAndRun(onBreakApartParts) })
             DropdownMenuItem(text = { Text(if (ar) "حذف المحدد" else "Delete Selected") }, onClick = { closeAndRun(onDelete) })
         }
 
@@ -193,6 +206,14 @@ fun WilcomMenuBar(
                 text = { Text("${if (state.view.showRulers) "✓ " else ""}${if (ar) "المسطرة" else "Rulers (mm)"}") },
                 onClick = { closeAndRun(onToggleRulers) }
             )
+            DropdownMenuItem(
+                text = { Text("${if (state.view.showStartEndMarkers) "✓ " else ""}${if (ar) "علامات البداية والنهاية" else "Start / End Markers"}") },
+                onClick = { closeAndRun(onToggleStartEndMarkers) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "إعدادات الزوم والتقريب..." else "Zoom Presets...") },
+                onClick = { closeAndRun(onShowZoomDialog) }
+            )
             HorizontalDivider()
             DropdownMenuItem(
                 text = { Text(if (ar) "لون القماش: ${state.view.canvasFabric.labelAr}" else "Fabric Color: ${state.view.canvasFabric.label}") },
@@ -209,6 +230,32 @@ fun WilcomMenuBar(
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى ساتان" else "Convert to Satin") }, onClick = { closeAndRun { onConvertStitchType(StitchType.SATIN) } })
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى رن" else "Convert to Run") }, onClick = { closeAndRun { onConvertStitchType(StitchType.RUN) } })
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى أبليكية" else "Convert to Appliqué") }, onClick = { closeAndRun { onConvertStitchType(StitchType.APPLIQUE) } })
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(if (ar) "خف كثافة الغرز..." else "Reduce Stitch Density...") },
+                onClick = { closeAndRun(onShowThinDensityDialog) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "فصل التصميم (مع حفظ البداية والنهاية)..." else "Split Design (Keep Start & End)...") },
+                onClick = { closeAndRun(onShowSplitDesignDialog) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "تحديد جزء منفرد وحذفه أو تحريكه" else "Select & Isolate Part Tool") },
+                onClick = { closeAndRun(onSelectPartTool) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "فك التصميم إلى أجزاء منفصلة" else "Break Into Separate Parts") },
+                onClick = { closeAndRun(onBreakApartParts) }
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(if (ar) "البداية والنهاية عند آخر غرزة" else "Start & End at Last Stitch") },
+                onClick = { closeAndRun(onStartEndAtLastStitch) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "إعدادات نقطة البداية والنهاية..." else "Start & End Settings...") },
+                onClick = { closeAndRun(onShowStartEndDialog) }
+            )
         }
 
         MenuButton(label = if (ar) "ترتيب" else "Arrange", tag = "menu_arrange") { closeAndRun ->
@@ -366,7 +413,13 @@ fun StandardAndViewToolbar(
     onToggleSlowRedraw: () -> Unit,
     onZoomIn: () -> Unit,
     onZoomOut: () -> Unit,
-    onZoomFit: () -> Unit
+    onZoomFit: () -> Unit,
+    onShowZoomDialog: () -> Unit,
+    onSelectPartTool: () -> Unit,
+    onBreakApartParts: () -> Unit,
+    onShowThinDensityDialog: () -> Unit,
+    onShowSplitDesignDialog: () -> Unit,
+    onStartEndAtLastStitch: () -> Unit
 ) {
     val ar = state.arabicUi
     Row(
@@ -412,9 +465,46 @@ fun StandardAndViewToolbar(
             onClick = onToggleSlowRedraw
         )
         ToolbarDivider()
+        ToolbarChipBtn(
+            label = if (ar) "تحديد جزء" else "Part",
+            active = state.activeTool == ToolMode.SELECT_PART,
+            tag = "toolbar_select_part",
+            onClick = onSelectPartTool
+        )
+        ToolbarChipBtn(
+            label = if (ar) "فك الأجزاء" else "Break",
+            active = false,
+            tag = "toolbar_break_parts",
+            onClick = onBreakApartParts
+        )
+        ToolbarChipBtn(
+            label = if (ar) "خف الغرز" else "Thin",
+            active = false,
+            tag = "toolbar_thin_density",
+            onClick = onShowThinDensityDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "فصل التصميم" else "Split",
+            active = false,
+            tag = "toolbar_split_design",
+            onClick = onShowSplitDesignDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "بداية=آخر غرزة" else "S=E Last",
+            active = state.activeDoc.startEndMode == StartEndMode.AT_LAST_STITCH,
+            tag = "toolbar_start_end_last",
+            onClick = onStartEndAtLastStitch
+        )
+        ToolbarDivider()
         ToolbarIconBtn(Icons.Default.ZoomIn, if (ar) "تكبير" else "Zoom In", onZoomIn)
         ToolbarIconBtn(Icons.Default.ZoomOut, if (ar) "تصغير" else "Zoom Out", onZoomOut)
         ToolbarIconBtn(Icons.Default.FitScreen, if (ar) "ملاءمة الشاشة" else "Zoom Fit", onZoomFit)
+        ToolbarChipBtn(
+            label = "${(state.zoom * 100).roundToInt()}%",
+            active = false,
+            tag = "toolbar_zoom_dialog",
+            onClick = onShowZoomDialog
+        )
     }
 }
 
@@ -439,6 +529,7 @@ fun LeftDigitizingToolbox(
     ) {
         val tools: List<Pair<ToolMode, ImageVector>> = listOf(
             ToolMode.SELECT to Icons.Default.NearMe,
+            ToolMode.SELECT_PART to Icons.Default.CropFree,
             ToolMode.RESHAPE to Icons.Default.Edit,
             ToolMode.COMPLEX_FILL to Icons.Default.Pentagon,
             ToolMode.INPUT_A to Icons.Default.Gesture,
@@ -451,6 +542,7 @@ fun LeftDigitizingToolbox(
             ToolMode.HEART to Icons.Default.Favorite,
             ToolMode.LETTERING to Icons.Default.TextFields,
             ToolMode.MONOGRAM to Icons.Default.Texture,
+            ToolMode.ZOOM to Icons.Default.ZoomIn,
             ToolMode.PAN_MEASURE to Icons.Default.OpenWith
         )
 
@@ -485,7 +577,12 @@ fun LeftDigitizingToolbox(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = if (ar) tool.labelAr.substringBefore(" ") else tool.shortcut,
+                        text = if (ar) {
+                            when (tool) {
+                                ToolMode.SELECT_PART -> "جزء"
+                                else -> tool.labelAr.substringBefore(" ")
+                            }
+                        } else tool.shortcut,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

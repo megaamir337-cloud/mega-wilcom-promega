@@ -74,4 +74,152 @@ class StitchEngineAndDstTest {
         )
         assertTrue("Input A should generate > 40 stitches", obj.cachedStitches.size > 40)
     }
+
+    @Test
+    fun thinDensityReducesStitchCountSignificantly() {
+        val doc = SampleDesigns.createWilcomCrestDesign()
+        val before = doc.totalStitches
+        val thinnedObjs = doc.objects.map {
+            StitchEngine.thinObjectDensity(it, reductionPercent = 35f, minStitchMm = 0.6f, stripUnderlayIfAggressive = true)
+        }
+        val after = thinnedObjs.sumOf { it.stitchCount }
+        assertTrue("Thinned stitch count ($after) should be strictly less than before ($before)", after < before)
+    }
+
+    @Test
+    fun splitDesignPreservesOriginalStartAndEndPoints() {
+        val doc = SampleDesigns.createWilcomCrestDesign()
+        val originalStart = doc.effectiveStartPoint!!
+        val originalEnd = doc.effectiveEndPoint!!
+
+        val (part1, part2) = StitchEngine.splitDesignPreservingStartEnd(
+            doc = doc,
+            verticalSplit = true,
+            splitAtCenter = true,
+            arabicUi = true
+        )
+        assertTrue("Part 1 should have objects", part1.objects.isNotEmpty())
+        assertTrue("Part 2 should have objects", part2.objects.isNotEmpty())
+        assertEquals(originalStart.x, part1.effectiveStartPoint!!.x, 0.01f)
+        assertEquals(originalStart.y, part1.effectiveStartPoint!!.y, 0.01f)
+        assertEquals(originalEnd.x, part2.effectiveEndPoint!!.x, 0.01f)
+        assertEquals(originalEnd.y, part2.effectiveEndPoint!!.y, 0.01f)
+    }
+
+    @Test
+    fun applyStartEndAtLastStitchAnchorsBothToLastStitch() {
+        val doc = SampleDesigns.createWilcomCrestDesign()
+        val last = doc.objects.last().cachedStitches.last()
+        val updated = StitchEngine.applyStartEndAtLastStitch(doc)
+        assertEquals(com.example.model.StartEndMode.AT_LAST_STITCH, updated.startEndMode)
+        assertEquals(last.x, updated.startAnchor!!.x, 0.01f)
+        assertEquals(last.y, updated.startAnchor!!.y, 0.01f)
+        assertEquals(last.x, updated.endAnchor!!.x, 0.01f)
+        assertEquals(last.y, updated.endAnchor!!.y, 0.01f)
+
+        val machineStitches = updated.buildMachineStitches()
+        assertEquals(last.x, machineStitches.first().x, 0.01f)
+        assertEquals(last.y, machineStitches.first().y, 0.01f)
+        assertEquals(last.x, machineStitches.last().x, 0.01f)
+        assertEquals(last.y, machineStitches.last().y, 0.01f)
+    }
+
+    @Test
+    fun fastTranslationShiftsGeometryAndStitchesEqually() {
+        val rect = StitchEngine.createRectangle(-10f, -10f, 10f, 10f)
+        val obj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "fast_move",
+                name = "Move Test",
+                toolLabel = "Rect",
+                colorIndex = 0,
+                geometry = ObjectGeometry.ClosedShape(rect),
+                params = StitchParams(stitchType = StitchType.TATAMI)
+            )
+        )
+        val moved = StitchEngine.translateObjectFast(obj, 12.5f, -7.5f)
+        assertEquals(obj.cachedStitches.size, moved.cachedStitches.size)
+        assertEquals(obj.cachedStitches.first().x + 12.5f, moved.cachedStitches.first().x, 0.001f)
+        assertEquals(obj.cachedStitches.first().y - 7.5f, moved.cachedStitches.first().y, 0.001f)
+    }
+
+    @Test
+    fun extractPartInRectIsolatesInteriorPartAndKeepsRemainingClean() {
+        val pts = (0..20).map { i -> PointMm(i * 2f, 0f) }
+        val obj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "line_obj",
+                name = "Long Run",
+                toolLabel = "Run",
+                colorIndex = 0,
+                geometry = ObjectGeometry.RawStitchBlock(pts),
+                params = StitchParams(stitchType = StitchType.RUN)
+            )
+        )
+        val rect = com.example.model.RectMm(10f, -5f, 22f, 5f)
+        val result = StitchEngine.extractPartInRect(obj, rect, "Isolated")
+        assertTrue("extractPartInRect should isolate middle stitches", result != null)
+        assertTrue("Isolated part should have stitches inside rect", result!!.isolatedPart.stitchCount >= 5)
+        assertEquals("Should preserve left and right remaining segments cleanly", 2, result.remainingObjects.size)
+    }
+
+    @Test
+    fun decodeDstPartsAndBreakApartSeparateJumpMotifs() {
+        val leftPts = listOf(PointMm(-20f, 0f), PointMm(-18f, 0f), PointMm(-16f, 0f))
+        val rightPts = listOf(PointMm(20f, 0f), PointMm(22f, 0f), PointMm(24f, 0f))
+        val stitches = leftPts.map { com.example.model.StitchPoint(it.x, it.y, com.example.model.StitchKind.NORMAL, 0) } +
+            listOf(com.example.model.StitchPoint(20f, 0f, com.example.model.StitchKind.JUMP, 0)) +
+            rightPts.map { com.example.model.StitchPoint(it.x, it.y, com.example.model.StitchKind.NORMAL, 0) }
+
+        val obj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "two_islands",
+                name = "Islands",
+                toolLabel = "DST",
+                colorIndex = 0,
+                geometry = ObjectGeometry.RawStitchBlock(leftPts + rightPts),
+                params = StitchParams(stitchType = StitchType.RUN)
+            )
+        )
+        val broken = StitchEngine.splitObjectIntoJumpParts(obj, jumpGapMm = 10f, arabicUi = true)
+        assertEquals("Should split across 36mm gap into 2 selectable parts", 2, broken.size)
+
+        val dstBytes = DstCodec.encodeDst("TwoParts", stitches, colorStops = 1)
+        val dstParts = DstCodec.decodeDstParts(dstBytes, jumpSplitThresholdMm = 5f)
+        assertEquals("DST decoder should detect 2 jump-separated motifs", 2, dstParts.size)
+    }
+
+    @Test
+    fun deletingOrMovingLastObjectKeepsStartAndEndAtNewLastStitch() {
+        val initial = StitchEngine.applyStartEndAtLastStitch(SampleDesigns.createWilcomCrestDesign())
+        assertEquals(com.example.model.StartEndMode.AT_LAST_STITCH, initial.startEndMode)
+
+        // Delete the final object and sync anchors
+        val afterDelete = StitchEngine.syncStartEndAnchors(
+            initial.copy(objects = initial.objects.dropLast(1))
+        )
+        val newLastAfterDelete = afterDelete.objects.last().cachedStitches.last()
+        assertEquals(newLastAfterDelete.x, afterDelete.effectiveStartPoint!!.x, 0.01f)
+        assertEquals(newLastAfterDelete.y, afterDelete.effectiveStartPoint!!.y, 0.01f)
+        assertEquals(newLastAfterDelete.x, afterDelete.effectiveEndPoint!!.x, 0.01f)
+        assertEquals(newLastAfterDelete.y, afterDelete.effectiveEndPoint!!.y, 0.01f)
+
+        val machineAfterDelete = afterDelete.buildMachineStitches()
+        assertEquals(newLastAfterDelete.x, machineAfterDelete.first().x, 0.01f)
+        assertEquals(newLastAfterDelete.y, machineAfterDelete.first().y, 0.01f)
+        assertEquals(newLastAfterDelete.x, machineAfterDelete.last().x, 0.01f)
+        assertEquals(newLastAfterDelete.y, machineAfterDelete.last().y, 0.01f)
+
+        // Move the final object and sync anchors
+        val lastIdx = afterDelete.objects.lastIndex
+        val movedLastObj = StitchEngine.translateObjectFast(afterDelete.objects[lastIdx], 15f, -8f)
+        val afterMove = StitchEngine.syncStartEndAnchors(
+            afterDelete.copy(objects = afterDelete.objects.toMutableList().apply { set(lastIdx, movedLastObj) })
+        )
+        val newLastAfterMove = afterMove.objects.last().cachedStitches.last()
+        assertEquals(newLastAfterMove.x, afterMove.effectiveStartPoint!!.x, 0.01f)
+        assertEquals(newLastAfterMove.y, afterMove.effectiveStartPoint!!.y, 0.01f)
+        assertEquals(newLastAfterMove.x, afterMove.effectiveEndPoint!!.x, 0.01f)
+        assertEquals(newLastAfterMove.y, afterMove.effectiveEndPoint!!.y, 0.01f)
+    }
 }

@@ -8,6 +8,7 @@ import com.example.model.LetteringCurve
 import com.example.model.LetteringFontStyle
 import com.example.model.ObjectGeometry
 import com.example.model.PointMm
+import com.example.model.StartEndMode
 import com.example.model.StitchParams
 import com.example.model.StitchType
 import com.example.model.TatamiPattern
@@ -24,6 +25,15 @@ object DesignSerializer {
         root.put("name", doc.name)
         root.put("hoopId", doc.hoopId)
         root.put("fabricId", doc.fabricId)
+        root.put("startEndMode", doc.startEndMode.name)
+        doc.startAnchor?.let {
+            root.put("startX", it.x.toDouble())
+            root.put("startY", it.y.toDouble())
+        }
+        doc.endAnchor?.let {
+            root.put("endX", it.x.toDouble())
+            root.put("endY", it.y.toDouble())
+        }
         root.put("updatedAt", doc.updatedAt)
 
         val paletteArr = JSONArray()
@@ -50,6 +60,14 @@ object DesignSerializer {
             jo.put("visible", obj.visible)
             jo.put("locked", obj.locked)
             jo.put("groupId", obj.groupId ?: "")
+            obj.entryPoint?.let {
+                jo.put("entryX", it.x.toDouble())
+                jo.put("entryY", it.y.toDouble())
+            }
+            obj.exitPoint?.let {
+                jo.put("exitX", it.x.toDouble())
+                jo.put("exitY", it.y.toDouble())
+            }
 
             jo.put("params", JSONObject().apply {
                 put("stitchType", obj.params.stitchType.name)
@@ -163,6 +181,13 @@ object DesignSerializer {
                 else -> return@mapNotNull null
             }
 
+            val entryPt = if (jo.has("entryX") && jo.has("entryY")) {
+                PointMm(jo.getDouble("entryX").toFloat(), jo.getDouble("entryY").toFloat())
+            } else null
+            val exitPt = if (jo.has("exitX") && jo.has("exitY")) {
+                PointMm(jo.getDouble("exitX").toFloat(), jo.getDouble("exitY").toFloat())
+            } else null
+
             StitchEngine.regenerate(
                 EmbroideryObject(
                     id = jo.getString("id"),
@@ -171,12 +196,21 @@ object DesignSerializer {
                     colorIndex = jo.getInt("colorIndex"),
                     geometry = geometry,
                     params = params,
+                    entryPoint = entryPt,
+                    exitPoint = exitPt,
                     visible = jo.optBoolean("visible", true),
                     locked = jo.optBoolean("locked", false),
                     groupId = jo.optString("groupId").takeIf { it.isNotBlank() }
                 )
             )
         }
+
+        val sAnchor = if (root.has("startX") && root.has("startY")) {
+            PointMm(root.getDouble("startX").toFloat(), root.getDouble("startY").toFloat())
+        } else null
+        val eAnchor = if (root.has("endX") && root.has("endY")) {
+            PointMm(root.getDouble("endX").toFloat(), root.getDouble("endY").toFloat())
+        } else null
 
         return DesignDocument(
             id = root.getString("id"),
@@ -185,6 +219,9 @@ object DesignSerializer {
             fabricId = root.optString("fabricId", "cotton"),
             objects = objects,
             palette = palette,
+            startEndMode = enumValueOrDefault(root.optString("startEndMode"), StartEndMode.AUTO_FIRST_LAST),
+            startAnchor = sAnchor,
+            endAnchor = eAnchor,
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             isDirty = false
         )
