@@ -1,0 +1,594 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BorderOuter
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CropSquare
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.NearMe
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.Pentagon
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Texture
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.example.model.CanvasFabric
+import com.example.model.StitchType
+import com.example.model.ToolMode
+import com.example.ui.WilcomUiState
+import com.example.ui.theme.StudioAmber
+import com.example.ui.theme.StudioCobalt
+
+@Composable
+fun WilcomMenuBar(
+    state: WilcomUiState,
+    onNewDesign: () -> Unit,
+    onOpenSaved: () -> Unit,
+    onImportFile: () -> Unit,
+    onSaveDesign: () -> Unit,
+    onExportDst: () -> Unit,
+    onExportExp: () -> Unit,
+    onExportEmb: () -> Unit,
+    onShowWorksheet: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onCopy: () -> Unit,
+    onPaste: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    onSelectAll: () -> Unit,
+    onToggleTrueView: () -> Unit,
+    onToggleGrid: () -> Unit,
+    onToggleHoop: () -> Unit,
+    onToggleNeedlePoints: () -> Unit,
+    onToggleConnectors: () -> Unit,
+    onToggleRulers: () -> Unit,
+    onCycleFabric: () -> Unit,
+    onToggleSlowRedraw: () -> Unit,
+    onConvertStitchType: (StitchType) -> Unit,
+    onMirrorH: () -> Unit,
+    onMirrorV: () -> Unit,
+    onRotate90: () -> Unit,
+    onCenterToHoop: () -> Unit,
+    onShowHoopDialog: () -> Unit,
+    onShowFabricDialog: () -> Unit,
+    onToggleColorObjectList: () -> Unit,
+    onToggleProperties: () -> Unit,
+    onToggleThemeMode: () -> Unit,
+    onToggleArabic: () -> Unit
+) {
+    val ar = state.arabicUi
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = if (ar) "ويلكم e4" else "WILCOM e4",
+            style = MaterialTheme.typography.titleSmall.copy(
+                color = StudioAmber,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp
+            ),
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+
+        MenuButton(label = if (ar) "ملف" else "File", tag = "menu_file") { closeAndRun ->
+            DropdownMenuItem(text = { Text(if (ar) "تصميم جديد" else "New Design") }, onClick = { closeAndRun(onNewDesign) })
+            DropdownMenuItem(text = { Text(if (ar) "التصاميم المحفوظة" else "Open Saved Designs") }, onClick = { closeAndRun(onOpenSaved) })
+            DropdownMenuItem(text = { Text(if (ar) "استيراد ملف DST / EMB" else "Import .DST / .EMB File") }, onClick = { closeAndRun(onImportFile) })
+            DropdownMenuItem(text = { Text(if (ar) "حفظ التصميم" else "Save Design (.EMB)") }, onClick = { closeAndRun(onSaveDesign) })
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text(if (ar) "تصدير ماكينة Tajima (.DST)" else "Export Machine File (.DST)") }, onClick = { closeAndRun(onExportDst) })
+            DropdownMenuItem(text = { Text(if (ar) "تصدير Melco (.EXP)" else "Export Melco (.EXP)") }, onClick = { closeAndRun(onExportExp) })
+            DropdownMenuItem(text = { Text(if (ar) "حفظ نسخة (.EMB.JSON)" else "Export Project (.EMB.JSON)") }, onClick = { closeAndRun(onExportEmb) })
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text(if (ar) "ورقة الإنتاج والتشغيل" else "Production Worksheet") }, onClick = { closeAndRun(onShowWorksheet) })
+        }
+
+        MenuButton(label = if (ar) "تحرير" else "Edit", tag = "menu_edit") { closeAndRun ->
+            DropdownMenuItem(text = { Text(if (ar) "تراجع" else "Undo") }, enabled = state.canUndo, onClick = { closeAndRun(onUndo) })
+            DropdownMenuItem(text = { Text(if (ar) "إعادة" else "Redo") }, enabled = state.canRedo, onClick = { closeAndRun(onRedo) })
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text(if (ar) "نسخ" else "Copy") }, onClick = { closeAndRun(onCopy) })
+            DropdownMenuItem(text = { Text(if (ar) "لصق" else "Paste") }, onClick = { closeAndRun(onPaste) })
+            DropdownMenuItem(text = { Text(if (ar) "تكرار" else "Duplicate") }, onClick = { closeAndRun(onDuplicate) })
+            DropdownMenuItem(text = { Text(if (ar) "تحديد الكل" else "Select All") }, onClick = { closeAndRun(onSelectAll) })
+            DropdownMenuItem(text = { Text(if (ar) "حذف المحدد" else "Delete Selected") }, onClick = { closeAndRun(onDelete) })
+        }
+
+        MenuButton(label = if (ar) "عرض" else "View", tag = "menu_view") { closeAndRun ->
+            DropdownMenuItem(
+                text = { Text("${if (state.view.trueView) "✓ " else ""}${if (ar) "العرض الحقيقي TrueView" else "TrueView (T)"}") },
+                onClick = { closeAndRun(onToggleTrueView) }
+            )
+            DropdownMenuItem(
+                text = { Text("${if (state.view.showGrid) "✓ " else ""}${if (ar) "الشبكة" else "Show Grid"}") },
+                onClick = { closeAndRun(onToggleGrid) }
+            )
+            DropdownMenuItem(
+                text = { Text("${if (state.view.showHoop) "✓ " else ""}${if (ar) "الطارة" else "Show Hoop"}") },
+                onClick = { closeAndRun(onToggleHoop) }
+            )
+            DropdownMenuItem(
+                text = { Text("${if (state.view.showNeedlePoints) "✓ " else ""}${if (ar) "نقاط الإبرة" else "Needle Points"}") },
+                onClick = { closeAndRun(onToggleNeedlePoints) }
+            )
+            DropdownMenuItem(
+                text = { Text("${if (state.view.showConnectors) "✓ " else ""}${if (ar) "خطوط النط" else "Connectors / Jumps"}") },
+                onClick = { closeAndRun(onToggleConnectors) }
+            )
+            DropdownMenuItem(
+                text = { Text("${if (state.view.showRulers) "✓ " else ""}${if (ar) "المسطرة" else "Rulers (mm)"}") },
+                onClick = { closeAndRun(onToggleRulers) }
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(if (ar) "لون القماش: ${state.view.canvasFabric.labelAr}" else "Fabric Color: ${state.view.canvasFabric.label}") },
+                onClick = { closeAndRun(onCycleFabric) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "مشغل الغرز Slow Redraw" else "Slow Redraw Player") },
+                onClick = { closeAndRun(onToggleSlowRedraw) }
+            )
+        }
+
+        MenuButton(label = if (ar) "الغرز" else "Stitch", tag = "menu_stitch") { closeAndRun ->
+            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى تاتامي" else "Convert to Tatami") }, onClick = { closeAndRun { onConvertStitchType(StitchType.TATAMI) } })
+            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى ساتان" else "Convert to Satin") }, onClick = { closeAndRun { onConvertStitchType(StitchType.SATIN) } })
+            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى رن" else "Convert to Run") }, onClick = { closeAndRun { onConvertStitchType(StitchType.RUN) } })
+            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى أبليكية" else "Convert to Appliqué") }, onClick = { closeAndRun { onConvertStitchType(StitchType.APPLIQUE) } })
+        }
+
+        MenuButton(label = if (ar) "ترتيب" else "Arrange", tag = "menu_arrange") { closeAndRun ->
+            DropdownMenuItem(text = { Text(if (ar) "قلب أفقي" else "Mirror Horizontal") }, onClick = { closeAndRun(onMirrorH) })
+            DropdownMenuItem(text = { Text(if (ar) "قلب رأسي" else "Mirror Vertical") }, onClick = { closeAndRun(onMirrorV) })
+            DropdownMenuItem(text = { Text(if (ar) "تدوير 90°" else "Rotate 90° CW") }, onClick = { closeAndRun(onRotate90) })
+            DropdownMenuItem(text = { Text(if (ar) "توسيط في الطارة" else "Center to Hoop") }, onClick = { closeAndRun(onCenterToHoop) })
+        }
+
+        MenuButton(label = if (ar) "الماكينة" else "Machine", tag = "menu_machine") { closeAndRun ->
+            DropdownMenuItem(text = { Text(if (ar) "اختيار الطارة Hoop" else "Select Hoop...") }, onClick = { closeAndRun(onShowHoopDialog) })
+            DropdownMenuItem(text = { Text(if (ar) "إعدادات القماش Auto Fabric" else "Auto Fabric Assistant...") }, onClick = { closeAndRun(onShowFabricDialog) })
+        }
+
+        MenuButton(label = if (ar) "النوافذ" else "Window", tag = "menu_window") { closeAndRun ->
+            DropdownMenuItem(
+                text = { Text("${if (state.dockers.colorObjectList) "✓ " else ""}${if (ar) "قائمة الألوان والكائنات" else "Color-Object List"}") },
+                onClick = { closeAndRun(onToggleColorObjectList) }
+            )
+            DropdownMenuItem(
+                text = { Text("${if (state.dockers.objectProperties) "✓ " else ""}${if (ar) "خصائص الكائن" else "Object Properties"}") },
+                onClick = { closeAndRun(onToggleProperties) }
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(if (ar) "تغيير مظهر الواجهة (فاتح/داكن)" else "Toggle Light / Dark Studio") },
+                onClick = { closeAndRun(onToggleThemeMode) }
+            )
+        }
+
+        Spacer(Modifier.width(6.dp))
+        Surface(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggleArabic)
+                .testTag("language_toggle"),
+            color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+            Text(
+                text = if (ar) "EN" else "عربي",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MenuButton(
+    label: String,
+    tag: String,
+    content: @Composable (closeAndRun: (() -> Unit) -> Unit) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Box {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(5.dp))
+                .clickable { expanded = true }
+                .padding(horizontal = 8.dp, vertical = 7.dp)
+                .testTag(tag)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        if (expanded) {
+            DropdownMenu(expanded = true, onDismissRequest = { expanded = false }) {
+                content { action ->
+                    expanded = false
+                    scope.launch {
+                        delay(70L)
+                        action()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DocumentTabsBar(
+    state: WilcomUiState,
+    onSelectTab: (Int) -> Unit,
+    onCloseTab: (Int) -> Unit,
+    onNewTab: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        state.tabs.forEachIndexed { idx, doc ->
+            val selected = idx == state.activeTabIndex
+            Surface(
+                modifier = Modifier
+                    .padding(end = 4.dp)
+                    .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                    .clickable { onSelectTab(idx) },
+                color = if (selected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, StudioCobalt.copy(alpha = 0.6f)) else null
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = doc.name + if (doc.isDirty) " *" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (state.tabs.size > 1) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close tab",
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable { onCloseTab(idx) },
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+        IconButton(onClick = onNewTab, modifier = Modifier.size(30.dp)) {
+            Icon(Icons.Default.Add, contentDescription = "New tab", modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+fun StandardAndViewToolbar(
+    state: WilcomUiState,
+    onNew: () -> Unit,
+    onOpenSaved: () -> Unit,
+    onSave: () -> Unit,
+    onExportDst: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    onToggleTrueView: () -> Unit,
+    onToggleGrid: () -> Unit,
+    onToggleHoop: () -> Unit,
+    onToggleSlowRedraw: () -> Unit,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    onZoomFit: () -> Unit
+) {
+    val ar = state.arabicUi
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ToolbarIconBtn(Icons.Default.NoteAdd, if (ar) "جديد" else "New", onNew)
+        ToolbarIconBtn(Icons.Default.FolderOpen, if (ar) "فتح" else "Open", onOpenSaved)
+        ToolbarIconBtn(Icons.Default.Save, if (ar) "حفظ" else "Save", onSave)
+        ToolbarChipBtn(label = if (ar) "تصدير DST" else "DST", active = false, tag = "toolbar_export_dst", onClick = onExportDst)
+        ToolbarDivider()
+        ToolbarIconBtn(Icons.AutoMirrored.Filled.Undo, if (ar) "تراجع" else "Undo", onUndo, enabled = state.canUndo)
+        ToolbarIconBtn(Icons.AutoMirrored.Filled.Redo, if (ar) "إعادة" else "Redo", onRedo, enabled = state.canRedo)
+        ToolbarIconBtn(Icons.Default.ContentCopy, if (ar) "تكرار" else "Duplicate", onDuplicate, enabled = state.selectedObjectIds.isNotEmpty())
+        ToolbarIconBtn(Icons.Default.Delete, if (ar) "حذف" else "Delete", onDelete, enabled = state.selectedObjectIds.isNotEmpty())
+        ToolbarDivider()
+        ToolbarChipBtn(
+            label = if (ar) "عرض ثلاثي 3D" else "TrueView",
+            active = state.view.trueView,
+            tag = "toggle_trueview",
+            onClick = onToggleTrueView
+        )
+        ToolbarIconBtn(
+            icon = Icons.Default.GridOn,
+            desc = if (ar) "الشبكة" else "Grid",
+            active = state.view.showGrid,
+            onClick = onToggleGrid
+        )
+        ToolbarIconBtn(
+            icon = Icons.Default.CenterFocusStrong,
+            desc = if (ar) "الطارة" else "Hoop",
+            active = state.view.showHoop,
+            onClick = onToggleHoop
+        )
+        ToolbarChipBtn(
+            label = if (ar) "تشغيل الغرز" else "Slow Redraw",
+            active = state.slowRedraw.active,
+            tag = "toggle_slow_redraw",
+            onClick = onToggleSlowRedraw
+        )
+        ToolbarDivider()
+        ToolbarIconBtn(Icons.Default.ZoomIn, if (ar) "تكبير" else "Zoom In", onZoomIn)
+        ToolbarIconBtn(Icons.Default.ZoomOut, if (ar) "تصغير" else "Zoom Out", onZoomOut)
+        ToolbarIconBtn(Icons.Default.FitScreen, if (ar) "ملاءمة الشاشة" else "Zoom Fit", onZoomFit)
+    }
+}
+
+@Composable
+fun LeftDigitizingToolbox(
+    state: WilcomUiState,
+    onSelectTool: (ToolMode) -> Unit,
+    onOpenLettering: () -> Unit,
+    onOpenMonogram: () -> Unit,
+    onPickBackdropImage: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .width(52.dp)
+            .fillMaxHeight()
+            .background(MaterialTheme.colorScheme.surface)
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        val tools: List<Pair<ToolMode, ImageVector>> = listOf(
+            ToolMode.SELECT to Icons.Default.NearMe,
+            ToolMode.RESHAPE to Icons.Default.Edit,
+            ToolMode.COMPLEX_FILL to Icons.Default.Pentagon,
+            ToolMode.INPUT_A to Icons.Default.Gesture,
+            ToolMode.RUN_LINE to Icons.Default.Timeline,
+            ToolMode.TRIPLE_RUN_LINE to Icons.Default.ShowChart,
+            ToolMode.SATIN_BORDER to Icons.Default.BorderOuter,
+            ToolMode.RECTANGLE to Icons.Default.CropSquare,
+            ToolMode.ELLIPSE to Icons.Default.RadioButtonUnchecked,
+            ToolMode.STAR to Icons.Default.Star,
+            ToolMode.HEART to Icons.Default.Favorite,
+            ToolMode.LETTERING to Icons.Default.TextFields,
+            ToolMode.MONOGRAM to Icons.Default.Texture,
+            ToolMode.PAN_MEASURE to Icons.Default.OpenWith
+        )
+
+        val ar = state.arabicUi
+        for ((tool, icon) in tools) {
+            val active = state.activeTool == tool
+            Box(
+                modifier = Modifier
+                    .size(width = 48.dp, height = 44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (active) StudioCobalt else Color.Transparent)
+                    .border(
+                        width = if (active) 1.dp else 0.dp,
+                        color = if (active) Color.White.copy(alpha = 0.4f) else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .clickable {
+                        when (tool) {
+                            ToolMode.LETTERING -> onOpenLettering()
+                            ToolMode.MONOGRAM -> onOpenMonogram()
+                            else -> onSelectTool(tool)
+                        }
+                    }
+                    .testTag("tool_${tool.name.lowercase()}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = if (ar) tool.labelAr else tool.label,
+                        tint = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (ar) tool.labelAr.substringBefore(" ") else tool.shortcut,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (active) Color.White.copy(alpha = 0.95f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+
+        // Auto-Digitize / Photo Backdrop button
+        Box(
+            modifier = Modifier
+                .size(width = 48.dp, height = 44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(StudioAmber.copy(alpha = 0.16f))
+                .clickable(onClick = onPickBackdropImage)
+                .testTag("tool_auto_digitize"),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = if (ar) "تحويل صورة تلقائياً" else "Auto-Digitize Photo",
+                    tint = StudioAmber,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = if (ar) "صورة" else "IMG",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                    color = StudioAmber
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolbarIconBtn(
+    icon: ImageVector,
+    desc: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    active: Boolean = false
+) {
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .size(36.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (active) StudioCobalt.copy(alpha = 0.25f) else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = desc,
+            tint = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                active -> StudioCobalt
+                else -> MaterialTheme.colorScheme.onSurface
+            },
+            modifier = Modifier.size(19.dp)
+        )
+    }
+}
+
+@Composable
+private fun ToolbarChipBtn(
+    label: String,
+    active: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .padding(horizontal = 3.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag),
+        color = if (active) StudioCobalt else MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (active) StudioCobalt else MaterialTheme.colorScheme.outline
+        )
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun ToolbarDivider() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 4.dp)
+            .width(1.dp)
+            .height(20.dp)
+            .background(MaterialTheme.colorScheme.outline)
+    )
+}

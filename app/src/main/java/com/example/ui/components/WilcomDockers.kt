@@ -1,0 +1,575 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.engine.StitchEngine
+import com.example.model.EmbroideryObject
+import com.example.model.StitchParams
+import com.example.model.StitchType
+import com.example.model.TatamiPattern
+import com.example.model.UnderlayType
+import com.example.ui.WilcomUiState
+import com.example.ui.theme.StudioCobalt
+import kotlin.math.roundToInt
+
+@Composable
+fun ColorObjectListDocker(
+    state: WilcomUiState,
+    onSelectObject: (String) -> Unit,
+    onToggleVisible: (String) -> Unit,
+    onToggleLocked: (String) -> Unit,
+    onMoveSequence: (String, Int) -> Unit,
+    onToggleByColor: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ar = state.arabicUi
+    val doc = state.activeDoc
+    val colorMap = remember(doc.palette) { doc.palette.associateBy { it.index } }
+
+    Surface(
+        modifier = modifier
+            .width(276.dp)
+            .fillMaxHeight()
+            .testTag("docker_color_object_list"),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp
+    ) {
+        Column(modifier = Modifier.fillMaxHeight()) {
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (ar) "قائمة الألوان والكائنات" else "Color-Object List",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onToggleByColor),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Text(
+                        text = if (state.dockers.colorListByColor) {
+                            if (ar) "باللون" else "By Color"
+                        } else {
+                            if (ar) "بالكائن" else "By Object"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioCobalt,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
+                }
+            }
+            HorizontalDivider()
+
+            if (doc.objects.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (ar) "لا توجد كائنات بعد.\nاستخدم أدوات الرسم على اليسار." else "No objects yet.\nUse digitizing tools on the left.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else if (state.dockers.colorListByColor) {
+                val grouped = doc.objects.groupBy { it.colorIndex }
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    grouped.forEach { (colorIdx, objs) ->
+                        val thread = colorMap[colorIdx]
+                        item(key = "color_$colorIdx") {
+                            val totalStitches = objs.sumOf { it.stitchCount }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectObject(objs.first().id) }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(thread?.argb ?: 0xFF1D4ED8))
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${thread?.code ?: ""} ${if (ar) (thread?.nameAr ?: "لون $colorIdx") else (thread?.name ?: "Color $colorIdx")}",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    Text(
+                                        text = if (ar) "${objs.size} كائن • $totalStitches غرزة" else "${objs.size} objects • $totalStitches st",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    items(doc.objects, key = { it.id }) { obj ->
+                        val selected = obj.id in state.selectedObjectIds
+                        val thread = colorMap[obj.colorIndex]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (selected) StudioCobalt.copy(alpha = 0.22f) else Color.Transparent)
+                                .clickable { onSelectObject(obj.id) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(thread?.argb ?: 0xFF1D4ED8))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = obj.name,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (ar) "${obj.params.stitchType.labelAr} • ${obj.stitchCount} غرزة" else "${obj.params.stitchType.label} • ${obj.stitchCount} st",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onMoveSequence(obj.id, -1) }, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = "Move earlier", modifier = Modifier.size(14.dp))
+                            }
+                            IconButton(onClick = { onMoveSequence(obj.id, 1) }, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = "Move later", modifier = Modifier.size(14.dp))
+                            }
+                            IconButton(onClick = { onToggleVisible(obj.id) }, modifier = Modifier.size(26.dp)) {
+                                Icon(
+                                    imageVector = if (obj.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                    contentDescription = "Toggle visibility",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            IconButton(onClick = { onToggleLocked(obj.id) }, modifier = Modifier.size(26.dp)) {
+                                Icon(
+                                    imageVector = if (obj.locked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                    contentDescription = "Toggle lock",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ObjectPropertiesDocker(
+    state: WilcomUiState,
+    onUpdateParams: ((StitchParams) -> StitchParams) -> Unit,
+    onUpdateExactSize: (Float, Float, Float, Float) -> Unit,
+    onMirrorH: () -> Unit,
+    onMirrorV: () -> Unit,
+    onRotate90: () -> Unit,
+    onCenterToHoop: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ar = state.arabicUi
+    val obj = state.selectedObject
+    var tabIndex by remember { mutableIntStateOf(0) }
+
+    Surface(
+        modifier = modifier
+            .width(288.dp)
+            .fillMaxHeight()
+            .testTag("docker_object_properties"),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp
+    ) {
+        Column(modifier = Modifier.fillMaxHeight()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (ar) "خصائص الكائن" else "Object Properties",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
+                }
+            }
+
+            if (obj == null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (ar) "حدد كائناً من التصميم لتعديل خصائص الغرز والكثافة والبطانة." else "Select an object to inspect and tune stitch type, density, angle, underlay, and transform.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                TabRow(selectedTabIndex = tabIndex) {
+                    Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text(if (ar) "الغرز" else "Stitch", fontSize = 11.sp) })
+                    Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text(if (ar) "البطانة" else "Underlay", fontSize = 11.sp) })
+                    Tab(selected = tabIndex == 2, onClick = { tabIndex = 2 }, text = { Text(if (ar) "الأبعاد" else "Transform", fontSize = 11.sp) })
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when (tabIndex) {
+                        0 -> StitchPropertiesTab(obj, ar, onUpdateParams)
+                        1 -> UnderlayPropertiesTab(obj, ar, onUpdateParams)
+                        else -> TransformPropertiesTab(obj, ar, onUpdateExactSize, onMirrorH, onMirrorV, onRotate90, onCenterToHoop)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StitchPropertiesTab(
+    obj: EmbroideryObject,
+    ar: Boolean,
+    onUpdateParams: ((StitchParams) -> StitchParams) -> Unit
+) {
+    val p = obj.params
+    Text(
+        text = if (ar) "نوع الغرزة" else "Stitch Type",
+        style = MaterialTheme.typography.titleSmall
+    )
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        StitchType.entries.forEach { st ->
+            val active = p.stitchType == st
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onUpdateParams { it.copy(stitchType = st) } },
+                color = if (active) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Text(
+                    text = if (ar) st.labelAr else st.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+
+    val unitMm = if (ar) "مم" else "mm"
+    LabeledSlider(
+        title = if (ar) "الكثافة (المسافة مم)" else "Stitch Spacing (Density)",
+        valueLabel = "%.2f $unitMm".format(p.stitchSpacingMm),
+        value = p.stitchSpacingMm,
+        range = 0.28f..2.00f,
+        onValueChange = { v -> onUpdateParams { it.copy(stitchSpacingMm = v) } }
+    )
+
+    LabeledSlider(
+        title = if (ar) "طول الغرزة" else "Stitch Length",
+        valueLabel = "%.1f $unitMm".format(p.stitchLengthMm),
+        value = p.stitchLengthMm,
+        range = 1.5f..8.5f,
+        onValueChange = { v -> onUpdateParams { it.copy(stitchLengthMm = v) } }
+    )
+
+    LabeledSlider(
+        title = if (ar) "زاوية الغرزة" else "Stitch Angle",
+        valueLabel = "${p.stitchAngleDeg.roundToInt()}°",
+        value = p.stitchAngleDeg,
+        range = 0f..180f,
+        onValueChange = { v -> onUpdateParams { it.copy(stitchAngleDeg = v) } }
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(0f, 45f, 90f, 135f).forEach { deg ->
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onUpdateParams { it.copy(stitchAngleDeg = deg) } },
+                color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Text("${deg.toInt()}°", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+        }
+    }
+
+    if (p.stitchType == StitchType.TATAMI) {
+        Text(text = if (ar) "نمط التاتامي" else "Tatami Partition Pattern", style = MaterialTheme.typography.titleSmall)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TatamiPattern.entries.forEach { pat ->
+                val active = p.tatamiPattern == pat
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onUpdateParams { it.copy(tatamiPattern = pat) } },
+                    color = if (active) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = if (ar) pat.labelAr else pat.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    LabeledSlider(
+        title = if (ar) "تعويض الشد (Pull Comp)" else "Pull Compensation",
+        valueLabel = "%.2f mm".format(p.pullCompMm),
+        value = p.pullCompMm,
+        range = 0f..0.80f,
+        onValueChange = { v -> onUpdateParams { it.copy(pullCompMm = v) } }
+    )
+
+    if (p.stitchType == StitchType.SATIN) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = if (ar) "تقسيم تلقائي Auto Split" else "Satin Auto Split",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = p.satinAutoSplit,
+                onCheckedChange = { checked -> onUpdateParams { it.copy(satinAutoSplit = checked) } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun UnderlayPropertiesTab(
+    obj: EmbroideryObject,
+    ar: Boolean,
+    onUpdateParams: ((StitchParams) -> StitchParams) -> Unit
+) {
+    val p = obj.params
+    Text(text = if (ar) "البطانة الأولى (Underlay 1)" else "Underlay 1", style = MaterialTheme.typography.titleSmall)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        UnderlayType.entries.forEach { u ->
+            val active = p.underlay1 == u
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onUpdateParams { it.copy(underlay1 = u) } },
+                color = if (active) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Text(
+                    text = if (ar) u.labelAr else u.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                )
+            }
+        }
+    }
+
+    Text(text = if (ar) "البطانة الثانية (Underlay 2)" else "Underlay 2", style = MaterialTheme.typography.titleSmall)
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        UnderlayType.entries.forEach { u ->
+            val active = p.underlay2 == u
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onUpdateParams { it.copy(underlay2 = u) } },
+                color = if (active) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Text(
+                    text = if (ar) u.labelAr else u.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+
+    LabeledSlider(
+        title = if (ar) "هامش البطانة الداخلي" else "Underlay Inset",
+        valueLabel = "%.1f mm".format(p.underlayInsetMm),
+        value = p.underlayInsetMm,
+        range = 0.2f..2.5f,
+        onValueChange = { v -> onUpdateParams { it.copy(underlayInsetMm = v) } }
+    )
+}
+
+@Composable
+private fun TransformPropertiesTab(
+    obj: EmbroideryObject,
+    ar: Boolean,
+    onUpdateExactSize: (Float, Float, Float, Float) -> Unit,
+    onMirrorH: () -> Unit,
+    onMirrorV: () -> Unit,
+    onRotate90: () -> Unit,
+    onCenterToHoop: () -> Unit
+) {
+    val bounds = remember(obj) { StitchEngine.boundsOfObject(obj) }
+    var wText by remember(obj.id, bounds.width) { mutableStateOf("%.1f".format(bounds.width)) }
+    var hText by remember(obj.id, bounds.height) { mutableStateOf("%.1f".format(bounds.height)) }
+    var xText by remember(obj.id, bounds.centerX) { mutableStateOf("%.1f".format(bounds.centerX)) }
+    var yText by remember(obj.id, bounds.centerY) { mutableStateOf("%.1f".format(bounds.centerY)) }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedTextField(value = wText, onValueChange = { wText = it }, label = { Text(if (ar) "العرض (مم)" else "W (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+        OutlinedTextField(value = hText, onValueChange = { hText = it }, label = { Text(if (ar) "الارتفاع (مم)" else "H (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedTextField(value = xText, onValueChange = { xText = it }, label = { Text(if (ar) "س (مم)" else "X (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+        OutlinedTextField(value = yText, onValueChange = { yText = it }, label = { Text(if (ar) "ص (مم)" else "Y (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+    }
+    Button(
+        onClick = {
+            val w = wText.toFloatOrNull() ?: bounds.width
+            val h = hText.toFloatOrNull() ?: bounds.height
+            val cx = xText.toFloatOrNull() ?: bounds.centerX
+            val cy = yText.toFloatOrNull() ?: bounds.centerY
+            onUpdateExactSize(w, h, cx, cy)
+        },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(if (ar) "تطبيق الأبعاد" else "Apply Transform")
+    }
+
+    HorizontalDivider()
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        FilledTonalButton(onClick = onMirrorH, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Default.Flip, contentDescription = if (ar) "قلب أفقي" else "Mirror H", modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(if (ar) "أفقي" else "H", fontSize = 11.sp)
+        }
+        FilledTonalButton(onClick = onMirrorV, modifier = Modifier.weight(1f)) {
+            Text(if (ar) "رأسي" else "Flip V", fontSize = 11.sp)
+        }
+        FilledTonalButton(onClick = onRotate90, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Default.RotateRight, contentDescription = if (ar) "تدوير 90" else "Rotate 90", modifier = Modifier.size(16.dp))
+        }
+    }
+    FilledTonalButton(onClick = onCenterToHoop, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Default.CenterFocusStrong, contentDescription = "Center to Hoop", modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (ar) "توسيط داخل الطارة" else "Center to Hoop")
+    }
+}
+
+@Composable
+private fun LabeledSlider(
+    title: String,
+    valueLabel: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    Column {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            Text(valueLabel, style = MaterialTheme.typography.labelMedium, color = StudioCobalt)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range
+        )
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "ويلكم ستوديو",
+  "description": "Precision embroidery digitizing and stitch CAD studio with Tatami, Satin, Run, TrueView 3D rendering, Color-Object List, Slow Redraw player, and DST export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

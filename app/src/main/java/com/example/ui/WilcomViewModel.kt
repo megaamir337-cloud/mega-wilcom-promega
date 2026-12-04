@@ -1,0 +1,1078 @@
+package com.example.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.DesignEntity
+import com.example.data.DesignRepository
+import com.example.data.DesignSerializer
+import com.example.data.WilcomDatabase
+import com.example.engine.AutoDigitizer
+import com.example.engine.DstCodec
+import com.example.engine.SampleDesigns
+import com.example.engine.StitchEngine
+import com.example.engine.ThreadCatalog
+import com.example.model.CanvasFabric
+import com.example.model.DesignDocument
+import com.example.model.EmbroideryObject
+import com.example.model.LetteringCurve
+import com.example.model.LetteringFontStyle
+import com.example.model.MachineFormat
+import com.example.model.ObjectGeometry
+import com.example.model.PointMm
+import com.example.model.StitchKind
+import com.example.model.StitchParams
+import com.example.model.StitchPoint
+import com.example.model.StitchType
+import com.example.model.TatamiPattern
+import com.example.model.ThreadColor
+import com.example.model.ToolMode
+import com.example.model.UnderlayType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+data class ViewSettings(
+    val trueView: Boolean = true,
+    val showGrid: Boolean = true,
+    val showHoop: Boolean = true,
+    val showRulers: Boolean = true,
+    val showNeedlePoints: Boolean = false,
+    val showConnectors: Boolean = false,
+    val showOutlines: Boolean = false,
+    val canvasFabric: CanvasFabric = CanvasFabric.WHITE_COTTON,
+    val darkStudioChrome: Boolean = true
+)
+
+data class SlowRedrawState(
+    val active: Boolean = false,
+    val isPlaying: Boolean = false,
+    val currentStitchIndex: Int = 0,
+    val speedSpm: Int = 600
+)
+
+data class DockerVisibility(
+    val colorObjectList: Boolean = false,
+    val objectProperties: Boolean = false,
+    val colorListByColor: Boolean = false
+)
+
+data class WilcomUiState(
+    val tabs: List<DesignDocument> = listOf(SampleDesigns.createWilcomCrestDesign()),
+    val activeTabIndex: Int = 0,
+    val activeTool: ToolMode = ToolMode.SELECT,
+    val activeColorIndex: Int = 4,
+    val selectedObjectIds: Set<String> = emptySet(),
+    val clipboard: List<EmbroideryObject> = emptyList(),
+    val zoom: Float = 1.0f,
+    val panMm: PointMm = PointMm(0f, 0f),
+    val cursorMm: PointMm = PointMm(0f, 0f),
+    val view: ViewSettings = ViewSettings(),
+    val dockers: DockerVisibility = DockerVisibility(),
+    val slowRedraw: SlowRedrawState = SlowRedrawState(),
+    val draftPoints: List<PointMm> = emptyList(),
+    val draftColumnPairs: List<Pair<PointMm, PointMm>> = emptyList(),
+    val pendingLeftPoint: PointMm? = null,
+    val measureStart: PointMm? = null,
+    val measureEnd: PointMm? = null,
+    val backdropBitmap: Bitmap? = null,
+    val backdropOpacity: Float = 0.35f,
+    val showBackdrop: Boolean = true,
+    val machineFormat: MachineFormat = MachineFormat.DST,
+    val arabicUi: Boolean = true,
+    val statusMessage: String? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false
+) {
+    val activeDoc: DesignDocument
+        get() = tabs.getOrElse(activeTabIndex) { tabs.first() }
+
+    val selectedObject: EmbroideryObject?
+        get() = activeDoc.objects.firstOrNull { it.id in selectedObjectIds }
+}
+
+class WilcomViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = DesignRepository(WilcomDatabase.getInstance(application).designDao())
+
+    val savedDesigns: StateFlow<List<DesignEntity>> = repository.savedDesigns
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _uiState = MutableStateFlow(WilcomUiState())
+    val uiState: StateFlow<WilcomUiState> = _uiState.asStateFlow()
+
+    private val undoStacks = mutableMapOf<String, ArrayDeque<DesignDocument>>()
+    private val redoStacks = mutableMapOf<String, ArrayDeque<DesignDocument>>()
+    private var playbackJob: Job? = null
+    private var nextDesignCounter = 2
+
+    private fun pushUndo(doc: DesignDocument) {
+        val stack = undoStacks.getOrPut(doc.id) { ArrayDeque() }
+        stack.addLast(doc)
+        if (stack.size > 40) stack.removeFirst()
+        redoStacks[doc.id]?.clear()
+    }
+
+    private fun updateActiveDoc(recordUndo: Boolean = true, transform: (DesignDocument) -> DesignDocument) {
+        _uiState.update { state ->
+            val current = state.activeDoc
+            if (recordUndo) pushUndo(current)
+            val updated = transform(current).copy(updatedAt = System.currentTimeMillis(), isDirty = true)
+            val newTabs = state.tabs.toMutableList()
+            newTabs[state.activeTabIndex] = updated
+            state.copy(
+                tabs = newTabs,
+                canUndo = (undoStacks[updated.id]?.isNotEmpty() == true),
+                canRedo = (redoStacks[updated.id]?.isNotEmpty() == true)
+            )
+        }
+    }
+
+    fun undo() {
+        val doc = _uiState.value.activeDoc
+        val stack = undoStacks[doc.id] ?: return
+        if (stack.isEmpty()) return
+        val prev = stack.removeLast()
+        redoStacks.getOrPut(doc.id) { ArrayDeque() }.addLast(doc)
+        _uiState.update { state ->
+            val newTabs = state.tabs.toMutableList()
+            newTabs[state.activeTabIndex] = prev
+            state.copy(
+                tabs = newTabs,
+                selectedObjectIds = state.selectedObjectIds.filter { id -> prev.objects.any { it.id == id } }.toSet(),
+                canUndo = stack.isNotEmpty(),
+                canRedo = true
+            )
+        }
+    }
+
+    fun redo() {
+        val doc = _uiState.value.activeDoc
+        val rStack = redoStacks[doc.id] ?: return
+        if (rStack.isEmpty()) return
+        val next = rStack.removeLast()
+        undoStacks.getOrPut(doc.id) { ArrayDeque() }.addLast(doc)
+        _uiState.update { state ->
+            val newTabs = state.tabs.toMutableList()
+            newTabs[state.activeTabIndex] = next
+            state.copy(
+                tabs = newTabs,
+                canUndo = true,
+                canRedo = rStack.isNotEmpty()
+            )
+        }
+    }
+
+    fun selectTool(tool: ToolMode) {
+        _uiState.update {
+            it.copy(
+                activeTool = tool,
+                draftPoints = emptyList(),
+                draftColumnPairs = emptyList(),
+                pendingLeftPoint = null,
+                measureStart = null,
+                measureEnd = null
+            )
+        }
+    }
+
+    fun setActiveColor(colorIndex: Int) {
+        val state = _uiState.value
+        _uiState.update { it.copy(activeColorIndex = colorIndex) }
+        if (state.selectedObjectIds.isNotEmpty()) {
+            updateActiveDoc { doc ->
+                doc.copy(
+                    objects = doc.objects.map { obj ->
+                        if (obj.id in state.selectedObjectIds && !obj.locked) {
+                            StitchEngine.regenerate(obj.copy(colorIndex = colorIndex))
+                        } else obj
+                    }
+                )
+            }
+        }
+    }
+
+    fun addThreadToPalette(thread: ThreadColor) {
+        updateActiveDoc(recordUndo = false) { doc ->
+            val nextIdx = (doc.palette.maxOfOrNull { it.index } ?: -1) + 1
+            val updated = thread.copy(index = nextIdx)
+            doc.copy(palette = doc.palette + updated)
+        }
+        _uiState.update { it.copy(activeColorIndex = _uiState.value.activeDoc.palette.last().index) }
+    }
+
+    fun selectObject(id: String?, additive: Boolean = false) {
+        _uiState.update { state ->
+            val next = when {
+                id == null -> emptySet()
+                additive -> if (id in state.selectedObjectIds) state.selectedObjectIds - id else state.selectedObjectIds + id
+                else -> setOf(id)
+            }
+            state.copy(selectedObjectIds = next)
+        }
+    }
+
+    fun selectAll() {
+        _uiState.update { state ->
+            state.copy(selectedObjectIds = state.activeDoc.objects.filter { it.visible }.map { it.id }.toSet())
+        }
+    }
+
+    fun deselectAll() {
+        _uiState.update { it.copy(selectedObjectIds = emptySet()) }
+    }
+
+    fun updateCursorMm(pt: PointMm) {
+        _uiState.update { it.copy(cursorMm = pt) }
+    }
+
+    fun setZoomAndPan(zoom: Float, panMm: PointMm) {
+        _uiState.update {
+            it.copy(
+                zoom = zoom.coerceIn(0.35f, 8.0f),
+                panMm = panMm
+            )
+        }
+    }
+
+    fun zoomIn() = setZoomAndPan(_uiState.value.zoom * 1.25f, _uiState.value.panMm)
+    fun zoomOut() = setZoomAndPan(_uiState.value.zoom / 1.25f, _uiState.value.panMm)
+    fun zoom100() = setZoomAndPan(1.0f, PointMm(0f, 0f))
+
+    fun zoomToFit() {
+        val hoop = ThreadCatalog.hoopById(_uiState.value.activeDoc.hoopId)
+        val b = _uiState.value.activeDoc.bounds
+        val targetW = max(b.width + 20f, hoop.widthMm)
+        val fitZoom = (140f / targetW).coerceIn(0.55f, 2.5f)
+        val cx = if (_uiState.value.activeDoc.objects.isEmpty()) 0f else b.centerX
+        val cy = if (_uiState.value.activeDoc.objects.isEmpty()) 0f else b.centerY
+        setZoomAndPan(fitZoom, PointMm(-cx, -cy))
+    }
+
+    // --- Digitizing Draft Points ---
+    fun addDraftPoint(pt: PointMm) {
+        val state = _uiState.value
+        if (state.activeTool == ToolMode.INPUT_A) {
+            val pending = state.pendingLeftPoint
+            if (pending == null) {
+                _uiState.update { it.copy(pendingLeftPoint = pt) }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        draftColumnPairs = it.draftColumnPairs + (pending to pt),
+                        pendingLeftPoint = null
+                    )
+                }
+            }
+        } else {
+            _uiState.update { it.copy(draftPoints = it.draftPoints + pt) }
+        }
+    }
+
+    fun undoDraftPoint() {
+        _uiState.update { state ->
+            when {
+                state.activeTool == ToolMode.INPUT_A && state.pendingLeftPoint != null ->
+                    state.copy(pendingLeftPoint = null)
+                state.activeTool == ToolMode.INPUT_A && state.draftColumnPairs.isNotEmpty() ->
+                    state.copy(draftColumnPairs = state.draftColumnPairs.dropLast(1))
+                state.draftPoints.isNotEmpty() ->
+                    state.copy(draftPoints = state.draftPoints.dropLast(1))
+                else -> state
+            }
+        }
+    }
+
+    fun cancelDraft() {
+        _uiState.update {
+            it.copy(draftPoints = emptyList(), draftColumnPairs = emptyList(), pendingLeftPoint = null)
+        }
+    }
+
+    fun finishDraft() {
+        val state = _uiState.value
+        val fabric = ThreadCatalog.fabricById(state.activeDoc.fabricId)
+        val colorIdx = state.activeColorIndex
+        val objCount = state.activeDoc.objects.size + 1
+
+        val newObj: EmbroideryObject? = when (state.activeTool) {
+            ToolMode.COMPLEX_FILL -> {
+                if (state.draftPoints.size < 3) return
+                StitchEngine.regenerate(
+                    EmbroideryObject(
+                        id = UUID.randomUUID().toString(),
+                        name = if (state.arabicUi) "تعبئة معقدة $objCount" else "Complex Fill $objCount",
+                        toolLabel = if (state.arabicUi) "تعبئة معقدة" else "Complex Fill",
+                        colorIndex = colorIdx,
+                        geometry = ObjectGeometry.ClosedShape(state.draftPoints),
+                        params = StitchParams(
+                            stitchType = StitchType.TATAMI,
+                            stitchSpacingMm = fabric.defaultSpacingMm,
+                            pullCompMm = fabric.pullCompMm,
+                            underlay1 = fabric.underlay1,
+                            underlay2 = fabric.underlay2
+                        )
+                    )
+                )
+            }
+            ToolMode.INPUT_A -> {
+                if (state.draftColumnPairs.size < 2) return
+                StitchEngine.regenerate(
+                    EmbroideryObject(
+                        id = UUID.randomUUID().toString(),
+                        name = if (state.arabicUi) "عمود A $objCount" else "Input A $objCount",
+                        toolLabel = if (state.arabicUi) "عمود A" else "Input A",
+                        colorIndex = colorIdx,
+                        geometry = ObjectGeometry.ColumnPairs(
+                            railA = state.draftColumnPairs.map { it.first },
+                            railB = state.draftColumnPairs.map { it.second }
+                        ),
+                        params = StitchParams(
+                            stitchType = StitchType.SATIN,
+                            stitchSpacingMm = 0.36f,
+                            pullCompMm = fabric.pullCompMm,
+                            underlay1 = UnderlayType.CENTER_RUN
+                        )
+                    )
+                )
+            }
+            ToolMode.RUN_LINE, ToolMode.TRIPLE_RUN_LINE, ToolMode.SATIN_BORDER -> {
+                if (state.draftPoints.size < 2) return
+                val sType = when (state.activeTool) {
+                    ToolMode.RUN_LINE -> StitchType.RUN
+                    ToolMode.TRIPLE_RUN_LINE -> StitchType.TRIPLE_RUN
+                    else -> StitchType.SATIN
+                }
+                StitchEngine.regenerate(
+                    EmbroideryObject(
+                        id = UUID.randomUUID().toString(),
+                        name = "${if (state.arabicUi) state.activeTool.labelAr else state.activeTool.label} $objCount",
+                        toolLabel = if (state.arabicUi) state.activeTool.labelAr else state.activeTool.label,
+                        colorIndex = colorIdx,
+                        geometry = ObjectGeometry.OpenShape(state.draftPoints),
+                        params = StitchParams(
+                            stitchType = sType,
+                            stitchSpacingMm = 0.38f,
+                            stitchLengthMm = 2.5f,
+                            borderWidthMm = 2.6f,
+                            underlay1 = if (sType == StitchType.SATIN) UnderlayType.CENTER_RUN else UnderlayType.NONE
+                        )
+                    )
+                )
+            }
+            else -> null
+        }
+
+        if (newObj != null) {
+            updateActiveDoc { doc -> doc.copy(objects = doc.objects + newObj) }
+            _uiState.update {
+                it.copy(
+                    draftPoints = emptyList(),
+                    draftColumnPairs = emptyList(),
+                    pendingLeftPoint = null,
+                    selectedObjectIds = setOf(newObj.id)
+                )
+            }
+        }
+    }
+
+    fun addDrawnPrimitive(tool: ToolMode, p1: PointMm, p2: PointMm) {
+        val w = abs(p2.x - p1.x)
+        val h = abs(p2.y - p1.y)
+        if (w < 2f && h < 2f) return
+        val state = _uiState.value
+        val fabric = ThreadCatalog.fabricById(state.activeDoc.fabricId)
+        val cx = (p1.x + p2.x) * 0.5f
+        val cy = (p1.y + p2.y) * 0.5f
+        val objCount = state.activeDoc.objects.size + 1
+
+        val points = when (tool) {
+            ToolMode.RECTANGLE -> StitchEngine.createRectangle(p1.x, p1.y, p2.x, p2.y)
+            ToolMode.ELLIPSE -> StitchEngine.createEllipse(PointMm(cx, cy), w * 0.5f, h * 0.5f, 36)
+            ToolMode.STAR -> {
+                val r = max(w, h) * 0.5f
+                StitchEngine.createStar(PointMm(cx, cy), outerR = r, innerR = r * 0.44f, points = 5)
+            }
+            ToolMode.HEART -> StitchEngine.createHeart(PointMm(cx, cy), max(w, h))
+            else -> return
+        }
+
+        val obj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = UUID.randomUUID().toString(),
+                name = "${if (state.arabicUi) tool.labelAr else tool.label} $objCount",
+                toolLabel = if (state.arabicUi) tool.labelAr else tool.label,
+                colorIndex = state.activeColorIndex,
+                geometry = ObjectGeometry.ClosedShape(points),
+                params = StitchParams(
+                    stitchType = if (max(w, h) < 18f) StitchType.SATIN else StitchType.TATAMI,
+                    stitchSpacingMm = fabric.defaultSpacingMm,
+                    pullCompMm = fabric.pullCompMm,
+                    underlay1 = fabric.underlay1
+                )
+            )
+        )
+
+        updateActiveDoc { doc -> doc.copy(objects = doc.objects + obj) }
+        _uiState.update { it.copy(selectedObjectIds = setOf(obj.id), activeTool = ToolMode.SELECT) }
+    }
+
+    fun addLetteringObject(
+        text: String,
+        heightMm: Float,
+        spacingMm: Float,
+        fontStyle: LetteringFontStyle,
+        curve: LetteringCurve,
+        arcRadiusMm: Float,
+        stitchType: StitchType
+    ) {
+        val state = _uiState.value
+        val objCount = state.activeDoc.objects.size + 1
+        val obj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = UUID.randomUUID().toString(),
+                name = "\"${text.take(12)}\"",
+                toolLabel = "Lettering",
+                colorIndex = state.activeColorIndex,
+                geometry = ObjectGeometry.LetteringShape(
+                    text = text.ifBlank { "WILCOM" },
+                    center = PointMm(0f, 0f),
+                    heightMm = heightMm,
+                    spacingMm = spacingMm,
+                    fontStyle = fontStyle,
+                    curve = curve,
+                    arcRadiusMm = arcRadiusMm
+                ),
+                params = StitchParams(
+                    stitchType = stitchType,
+                    stitchSpacingMm = 0.36f,
+                    stitchLengthMm = 2.5f
+                )
+            )
+        )
+        updateActiveDoc { doc -> doc.copy(objects = doc.objects + obj) }
+        _uiState.update { it.copy(selectedObjectIds = setOf(obj.id), activeTool = ToolMode.SELECT) }
+    }
+
+    fun addMonogramObject(initials: String, frameStyle: Int, heightMm: Float) {
+        val state = _uiState.value
+        val fabric = ThreadCatalog.fabricById(state.activeDoc.fabricId)
+        val clean = initials.uppercase().take(3).ifBlank { "W" }
+
+        val framePts = when (frameStyle) {
+            0 -> StitchEngine.createEllipse(PointMm(0f, 0f), heightMm * 1.15f, heightMm * 1.15f, 40)
+            1 -> listOf(
+                PointMm(0f, -heightMm * 1.3f),
+                PointMm(heightMm * 1.3f, 0f),
+                PointMm(0f, heightMm * 1.3f),
+                PointMm(-heightMm * 1.3f, 0f)
+            )
+            else -> StitchEngine.createRectangle(-heightMm * 1.25f, -heightMm * 0.9f, heightMm * 1.25f, heightMm * 0.9f)
+        }
+
+        val frameObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = UUID.randomUUID().toString(),
+                name = if (state.arabicUi) "إطار المونوجرام" else "Monogram Frame",
+                toolLabel = if (state.arabicUi) "مونوجرام" else "Monogram",
+                colorIndex = 3,
+                geometry = ObjectGeometry.OpenShape(framePts + framePts.first()),
+                params = StitchParams(
+                    stitchType = StitchType.SATIN,
+                    stitchSpacingMm = 0.36f,
+                    borderWidthMm = 2.8f,
+                    underlay1 = UnderlayType.CENTER_RUN
+                )
+            )
+        )
+
+        val textObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = UUID.randomUUID().toString(),
+                name = if (state.arabicUi) "مونوجرام $clean" else "Monogram $clean",
+                toolLabel = if (state.arabicUi) "مونوجرام" else "Monogram",
+                colorIndex = state.activeColorIndex,
+                geometry = ObjectGeometry.LetteringShape(
+                    text = clean,
+                    center = PointMm(0f, 0f),
+                    heightMm = heightMm,
+                    spacingMm = 2.2f,
+                    fontStyle = LetteringFontStyle.SERIF,
+                    curve = LetteringCurve.STRAIGHT,
+                    arcRadiusMm = 60f
+                ),
+                params = StitchParams(
+                    stitchType = StitchType.SATIN,
+                    stitchSpacingMm = 0.35f,
+                    pullCompMm = fabric.pullCompMm
+                )
+            )
+        )
+
+        updateActiveDoc { doc -> doc.copy(objects = doc.objects + frameObj + textObj) }
+        _uiState.update { it.copy(selectedObjectIds = setOf(textObj.id), activeTool = ToolMode.SELECT) }
+    }
+
+    // --- Interactive Transform & Reshape ---
+    fun translateSelected(dx: Float, dy: Float, recordUndo: Boolean = false) {
+        val ids = _uiState.value.selectedObjectIds
+        if (ids.isEmpty()) return
+        updateActiveDoc(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.id in ids && !obj.locked) {
+                        StitchEngine.regenerate(obj.copy(geometry = StitchEngine.translateGeometry(obj.geometry, dx, dy)))
+                    } else obj
+                }
+            )
+        }
+    }
+
+    fun commitUndoSnapshotBeforeDrag() {
+        pushUndo(_uiState.value.activeDoc)
+        _uiState.update { it.copy(canUndo = true, canRedo = false) }
+    }
+
+    fun scaleSelected(sx: Float, sy: Float, pivot: PointMm, recordUndo: Boolean = false) {
+        val ids = _uiState.value.selectedObjectIds
+        if (ids.isEmpty()) return
+        updateActiveDoc(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.id in ids && !obj.locked) {
+                        StitchEngine.regenerate(obj.copy(geometry = StitchEngine.scaleGeometry(obj.geometry, sx, sy, pivot)))
+                    } else obj
+                }
+            )
+        }
+    }
+
+    fun rotateSelected(deltaDeg: Float, pivot: PointMm? = null, recordUndo: Boolean = true) {
+        val state = _uiState.value
+        val ids = state.selectedObjectIds
+        if (ids.isEmpty()) return
+        updateActiveDoc(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.id in ids && !obj.locked) {
+                        val p = pivot ?: StitchEngine.boundsOfObject(obj).center
+                        StitchEngine.regenerate(obj.copy(geometry = StitchEngine.rotateGeometry(obj.geometry, deltaDeg, p)))
+                    } else obj
+                }
+            )
+        }
+    }
+
+    fun mirrorSelected(horizontal: Boolean) {
+        val ids = _uiState.value.selectedObjectIds
+        if (ids.isEmpty()) return
+        updateActiveDoc { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.id in ids && !obj.locked) {
+                        val pivot = StitchEngine.boundsOfObject(obj).center
+                        StitchEngine.regenerate(obj.copy(geometry = StitchEngine.mirrorGeometry(obj.geometry, horizontal, pivot)))
+                    } else obj
+                }
+            )
+        }
+    }
+
+    fun alignSelectedToHoop() {
+        val ids = _uiState.value.selectedObjectIds
+        if (ids.isEmpty()) return
+        val selected = _uiState.value.activeDoc.objects.filter { it.id in ids && !it.locked }
+        if (selected.isEmpty()) return
+        val allPts = selected.flatMap { it.cachedStitches }
+        if (allPts.isEmpty()) return
+        val cx = (allPts.minOf { it.x } + allPts.maxOf { it.x }) * 0.5f
+        val cy = (allPts.minOf { it.y } + allPts.maxOf { it.y }) * 0.5f
+        translateSelected(-cx, -cy, recordUndo = true)
+    }
+
+    fun updateReshapeNode(objId: String, isRailB: Boolean, nodeIndex: Int, newPoint: PointMm) {
+        updateActiveDoc(recordUndo = false) { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.id != objId || obj.locked) return@map obj
+                    val newGeom = when (val g = obj.geometry) {
+                        is ObjectGeometry.ClosedShape -> {
+                            val list = g.points.toMutableList()
+                            if (nodeIndex in list.indices) list[nodeIndex] = newPoint
+                            g.copy(points = list)
+                        }
+                        is ObjectGeometry.OpenShape -> {
+                            val list = g.points.toMutableList()
+                            if (nodeIndex in list.indices) list[nodeIndex] = newPoint
+                            g.copy(points = list)
+                        }
+                        is ObjectGeometry.ColumnPairs -> {
+                            if (!isRailB) {
+                                val a = g.railA.toMutableList()
+                                if (nodeIndex in a.indices) a[nodeIndex] = newPoint
+                                g.copy(railA = a)
+                            } else {
+                                val b = g.railB.toMutableList()
+                                if (nodeIndex in b.indices) b[nodeIndex] = newPoint
+                                g.copy(railB = b)
+                            }
+                        }
+                        else -> g
+                    }
+                    StitchEngine.regenerate(obj.copy(geometry = newGeom))
+                }
+            )
+        }
+    }
+
+    fun updateSelectedStitchParams(transform: (StitchParams) -> StitchParams) {
+        val ids = _uiState.value.selectedObjectIds
+        if (ids.isEmpty()) return
+        updateActiveDoc { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.id in ids && !obj.locked) {
+                        StitchEngine.regenerate(obj.copy(params = transform(obj.params)))
+                    } else obj
+                }
+            )
+        }
+    }
+
+    fun updateSelectedExactSize(targetW: Float, targetH: Float, targetCx: Float, targetCy: Float) {
+        val obj = _uiState.value.selectedObject ?: return
+        if (obj.locked) return
+        val b = StitchEngine.boundsOfObject(obj)
+        val curW = b.width.coerceAtLeast(1f)
+        val curH = b.height.coerceAtLeast(1f)
+        val sx = (targetW / curW).coerceIn(0.1f, 10f)
+        val sy = (targetH / curH).coerceIn(0.1f, 10f)
+        val dx = targetCx - b.centerX
+        val dy = targetCy - b.centerY
+
+        updateActiveDoc { doc ->
+            doc.copy(
+                objects = doc.objects.map { o ->
+                    if (o.id == obj.id) {
+                        val scaled = StitchEngine.scaleGeometry(o.geometry, sx, sy, b.center)
+                        val moved = StitchEngine.translateGeometry(scaled, dx, dy)
+                        StitchEngine.regenerate(o.copy(geometry = moved))
+                    } else o
+                }
+            )
+        }
+    }
+
+    // --- Sequence / Color-Object List Operations ---
+    fun toggleObjectVisible(id: String) {
+        updateActiveDoc { doc ->
+            doc.copy(objects = doc.objects.map { if (it.id == id) it.copy(visible = !it.visible) else it })
+        }
+    }
+
+    fun toggleObjectLocked(id: String) {
+        updateActiveDoc(recordUndo = false) { doc ->
+            doc.copy(objects = doc.objects.map { if (it.id == id) it.copy(locked = !it.locked) else it })
+        }
+    }
+
+    fun moveObjectSequence(id: String, delta: Int) {
+        updateActiveDoc { doc ->
+            val list = doc.objects.toMutableList()
+            val idx = list.indexOfFirst { it.id == id }
+            val newIdx = (idx + delta).coerceIn(0, list.lastIndex)
+            if (idx >= 0 && idx != newIdx) {
+                val item = list.removeAt(idx)
+                list.add(newIdx, item)
+            }
+            doc.copy(objects = list)
+        }
+    }
+
+    fun duplicateSelected() {
+        val ids = _uiState.value.selectedObjectIds
+        if (ids.isEmpty()) return
+        val dupes = _uiState.value.activeDoc.objects.filter { it.id in ids }.map { obj ->
+            StitchEngine.regenerate(
+                obj.copy(
+                    id = UUID.randomUUID().toString(),
+                    name = "${obj.name} Copy",
+                    locked = false,
+                    geometry = StitchEngine.translateGeometry(obj.geometry, 8f, 8f)
+                )
+            )
+        }
+        updateActiveDoc { doc -> doc.copy(objects = doc.objects + dupes) }
+        _uiState.update { it.copy(selectedObjectIds = dupes.map { d -> d.id }.toSet()) }
+    }
+
+    fun copySelected() {
+        val ids = _uiState.value.selectedObjectIds
+        val items = _uiState.value.activeDoc.objects.filter { it.id in ids }
+        if (items.isNotEmpty()) {
+            val ar = _uiState.value.arabicUi
+            _uiState.update {
+                it.copy(
+                    clipboard = items,
+                    statusMessage = if (ar) "تم نسخ ${items.size} عنصر" else "Copied ${items.size} object(s)"
+                )
+            }
+        }
+    }
+
+    fun pasteClipboard() {
+        val clip = _uiState.value.clipboard
+        if (clip.isEmpty()) return
+        val pasted = clip.map { obj ->
+            StitchEngine.regenerate(
+                obj.copy(
+                    id = UUID.randomUUID().toString(),
+                    name = "${obj.name} Pasted",
+                    locked = false,
+                    geometry = StitchEngine.translateGeometry(obj.geometry, 10f, 10f)
+                )
+            )
+        }
+        updateActiveDoc { doc -> doc.copy(objects = doc.objects + pasted) }
+        _uiState.update { it.copy(selectedObjectIds = pasted.map { p -> p.id }.toSet()) }
+    }
+
+    fun deleteSelected() {
+        val ids = _uiState.value.selectedObjectIds
+        if (ids.isEmpty()) return
+        updateActiveDoc { doc ->
+            doc.copy(objects = doc.objects.filterNot { it.id in ids && !it.locked })
+        }
+        _uiState.update { it.copy(selectedObjectIds = emptySet()) }
+    }
+
+    // --- View & Docker Controls ---
+    fun updateView(transform: (ViewSettings) -> ViewSettings) {
+        _uiState.update { it.copy(view = transform(it.view)) }
+    }
+
+    fun updateDockers(transform: (DockerVisibility) -> DockerVisibility) {
+        _uiState.update { it.copy(dockers = transform(it.dockers)) }
+    }
+
+    fun toggleArabicUi() {
+        _uiState.update { it.copy(arabicUi = !it.arabicUi) }
+    }
+
+    fun setHoop(hoopId: String) {
+        updateActiveDoc(recordUndo = false) { it.copy(hoopId = hoopId) }
+    }
+
+    fun setFabricPreset(fabricId: String) {
+        val preset = ThreadCatalog.fabricById(fabricId)
+        updateActiveDoc { doc ->
+            doc.copy(
+                fabricId = fabricId,
+                objects = doc.objects.map { obj ->
+                    if (!obj.locked) {
+                        StitchEngine.regenerate(
+                            obj.copy(
+                                params = obj.params.copy(
+                                    pullCompMm = preset.pullCompMm,
+                                    underlay1 = preset.underlay1,
+                                    underlay2 = preset.underlay2
+                                )
+                            )
+                        )
+                    } else obj
+                }
+            )
+        }
+    }
+
+    fun setMachineFormat(format: MachineFormat) {
+        _uiState.update { it.copy(machineFormat = format) }
+    }
+
+    // --- Tabs / Document Management ---
+    fun newBlankDesignTab() {
+        val blank = SampleDesigns.createBlankDesign(nextDesignCounter++)
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs + blank,
+                activeTabIndex = state.tabs.size,
+                selectedObjectIds = emptySet(),
+                canUndo = false,
+                canRedo = false
+            )
+        }
+    }
+
+    fun openFloralTemplateTab() {
+        val floral = SampleDesigns.createFloralMotifTemplate()
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs + floral,
+                activeTabIndex = state.tabs.size,
+                selectedObjectIds = emptySet(),
+                canUndo = false,
+                canRedo = false
+            )
+        }
+    }
+
+    fun switchTab(index: Int) {
+        if (index in _uiState.value.tabs.indices) {
+            val doc = _uiState.value.tabs[index]
+            _uiState.update {
+                it.copy(
+                    activeTabIndex = index,
+                    selectedObjectIds = emptySet(),
+                    canUndo = undoStacks[doc.id]?.isNotEmpty() == true,
+                    canRedo = redoStacks[doc.id]?.isNotEmpty() == true
+                )
+            }
+        }
+    }
+
+    fun closeTab(index: Int) {
+        _uiState.update { state ->
+            if (state.tabs.size <= 1) return@update state
+            val newTabs = state.tabs.toMutableList().apply { removeAt(index) }
+            val nextIdx = state.activeTabIndex.coerceAtMost(newTabs.lastIndex)
+            state.copy(tabs = newTabs, activeTabIndex = nextIdx, selectedObjectIds = emptySet())
+        }
+    }
+
+    // --- Persistence & Machine File I/O ---
+    fun saveCurrentDesign(newName: String? = null) {
+        viewModelScope.launch {
+            val doc = _uiState.value.activeDoc.let {
+                if (!newName.isNullOrBlank()) it.copy(name = newName) else it
+            }
+            repository.saveDesign(doc)
+            _uiState.update { state ->
+                val tabs = state.tabs.toMutableList()
+                tabs[state.activeTabIndex] = doc.copy(isDirty = false)
+                state.copy(
+                    tabs = tabs,
+                    statusMessage = if (state.arabicUi) "تم حفظ ${doc.name}" else "Saved ${doc.name}"
+                )
+            }
+        }
+    }
+
+    fun loadSavedDesign(id: String) {
+        viewModelScope.launch {
+            val loaded = repository.loadDesign(id) ?: return@launch
+            _uiState.update { state ->
+                val existing = state.tabs.indexOfFirst { it.id == loaded.id }
+                if (existing >= 0) {
+                    state.copy(activeTabIndex = existing, selectedObjectIds = emptySet())
+                } else {
+                    state.copy(
+                        tabs = state.tabs + loaded,
+                        activeTabIndex = state.tabs.size,
+                        selectedObjectIds = emptySet()
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteSavedDesign(id: String) {
+        viewModelScope.launch { repository.deleteDesign(id) }
+    }
+
+    fun buildExportBytes(format: MachineFormat): ByteArray {
+        val doc = _uiState.value.activeDoc
+        val stitches = doc.objects.filter { it.visible }.flatMap { it.cachedStitches }
+        return when (format) {
+            MachineFormat.DST -> DstCodec.encodeDst(doc.name, stitches, doc.colorStops)
+            MachineFormat.EXP -> DstCodec.encodeExp(stitches)
+        }
+    }
+
+    fun buildEmbJsonBytes(): ByteArray {
+        return DesignSerializer.toJson(_uiState.value.activeDoc).toByteArray(Charsets.UTF_8)
+    }
+
+    fun importFileBytes(fileName: String, bytes: ByteArray) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val lower = fileName.lowercase()
+            val importedDoc: DesignDocument? = when {
+                lower.endsWith(".dst") -> {
+                    val blocks = DstCodec.decodeDst(bytes)
+                    val objs = blocks.mapIndexed { idx, pts ->
+                        StitchEngine.regenerate(
+                            EmbroideryObject(
+                                id = UUID.randomUUID().toString(),
+                                name = "DST Color ${idx + 1}",
+                                toolLabel = "Imported DST",
+                                colorIndex = idx % ThreadCatalog.defaultPalette.size,
+                                geometry = ObjectGeometry.RawStitchBlock(pts),
+                                params = StitchParams(stitchType = StitchType.RUN)
+                            )
+                        )
+                    }
+                    DesignDocument(
+                        id = UUID.randomUUID().toString(),
+                        name = fileName,
+                        objects = objs,
+                        palette = ThreadCatalog.defaultPalette
+                    )
+                }
+                else -> {
+                    runCatching { DesignSerializer.fromJson(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                if (importedDoc != null) {
+                    _uiState.update { state ->
+                        state.copy(
+                            tabs = state.tabs + importedDoc,
+                            activeTabIndex = state.tabs.size,
+                            selectedObjectIds = emptySet(),
+                            statusMessage = if (state.arabicUi) {
+                                "تم استيراد $fileName (${importedDoc.totalStitches} غرزة)"
+                            } else {
+                                "Imported $fileName (${importedDoc.totalStitches} stitches)"
+                            }
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = if (it.arabicUi) "تعذر قراءة الملف $fileName" else "Could not parse $fileName"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setBackdropBitmap(bitmap: Bitmap?, autoDigitizeNow: Boolean) {
+        _uiState.update { it.copy(backdropBitmap = bitmap, showBackdrop = bitmap != null) }
+        if (bitmap != null && autoDigitizeNow) {
+            viewModelScope.launch(Dispatchers.Default) {
+                val palette = _uiState.value.activeDoc.palette
+                val generated = AutoDigitizer.autoDigitizeBitmap(bitmap, palette)
+                withContext(Dispatchers.Main) {
+                    if (generated.isNotEmpty()) {
+                        updateActiveDoc { doc -> doc.copy(objects = doc.objects + generated) }
+                        _uiState.update {
+                            it.copy(
+                                showBackdrop = false,
+                                statusMessage = if (it.arabicUi) {
+                                    "تم تحويل الصورة إلى ${generated.size} منطقة تطريز"
+                                } else {
+                                    "Auto-Digitized ${generated.size} Tatami regions"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun setBackdropOpacity(opacity: Float) {
+        _uiState.update { it.copy(backdropOpacity = opacity.coerceIn(0.1f, 0.9f)) }
+    }
+
+    fun toggleBackdropVisible() {
+        _uiState.update { it.copy(showBackdrop = !it.showBackdrop) }
+    }
+
+    // --- Measure Tool ---
+    fun setMeasureSegment(start: PointMm?, end: PointMm?) {
+        _uiState.update { it.copy(measureStart = start, measureEnd = end) }
+    }
+
+    // --- Slow Redraw / Stitch Player ---
+    fun toggleSlowRedraw() {
+        val wasActive = _uiState.value.slowRedraw.active
+        if (wasActive) {
+            stopSlowRedraw()
+        } else {
+            val total = _uiState.value.activeDoc.objects.filter { it.visible }.sumOf { it.cachedStitches.size }
+            _uiState.update {
+                it.copy(
+                    slowRedraw = it.slowRedraw.copy(active = true, isPlaying = true, currentStitchIndex = 0)
+                )
+            }
+            if (total > 0) startPlaybackLoop()
+        }
+    }
+
+    fun stopSlowRedraw() {
+        playbackJob?.cancel()
+        _uiState.update { it.copy(slowRedraw = SlowRedrawState(active = false, isPlaying = false, currentStitchIndex = 0)) }
+    }
+
+    fun togglePlayPauseSlowRedraw() {
+        val sr = _uiState.value.slowRedraw
+        if (sr.isPlaying) {
+            playbackJob?.cancel()
+            _uiState.update { it.copy(slowRedraw = sr.copy(isPlaying = false)) }
+        } else {
+            _uiState.update { it.copy(slowRedraw = sr.copy(isPlaying = true)) }
+            startPlaybackLoop()
+        }
+    }
+
+    fun scrubSlowRedraw(index: Int) {
+        val total = allVisibleStitches().size
+        _uiState.update {
+            it.copy(slowRedraw = it.slowRedraw.copy(currentStitchIndex = index.coerceIn(0, total)))
+        }
+    }
+
+    fun setSlowRedrawSpeed(spm: Int) {
+        _uiState.update { it.copy(slowRedraw = it.slowRedraw.copy(speedSpm = spm.coerceIn(120, 2400))) }
+    }
+
+    private fun allVisibleStitches(): List<StitchPoint> =
+        _uiState.value.activeDoc.objects.filter { it.visible }.flatMap { it.cachedStitches }
+
+    private fun startPlaybackLoop() {
+        playbackJob?.cancel()
+        playbackJob = viewModelScope.launch {
+            while (true) {
+                val state = _uiState.value
+                val sr = state.slowRedraw
+                if (!sr.active || !sr.isPlaying) break
+                val total = allVisibleStitches().size
+                if (total == 0 || sr.currentStitchIndex >= total) {
+                    _uiState.update {
+                        it.copy(slowRedraw = it.slowRedraw.copy(isPlaying = false, currentStitchIndex = total))
+                    }
+                    break
+                }
+                val step = max(1, sr.speedSpm / 60)
+                _uiState.update {
+                    it.copy(
+                        slowRedraw = it.slowRedraw.copy(
+                            currentStitchIndex = (sr.currentStitchIndex + step).coerceAtMost(total)
+                        )
+                    )
+                }
+                delay(33L)
+            }
+        }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+}

@@ -1,0 +1,497 @@
+package com.example.ui
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.CanvasFabric
+import com.example.model.MachineFormat
+import com.example.ui.components.BackdropActionDialog
+import com.example.ui.components.BottomPaletteAndStatusBar
+import com.example.ui.components.ColorObjectListDocker
+import com.example.ui.components.DocumentTabsBar
+import com.example.ui.components.EmbroideryCanvasViewport
+import com.example.ui.components.FabricAssistantDialog
+import com.example.ui.components.HoopSelectionDialog
+import com.example.ui.components.LeftDigitizingToolbox
+import com.example.ui.components.LetteringDialog
+import com.example.ui.components.MonogramDialog
+import com.example.ui.components.ObjectPropertiesDocker
+import com.example.ui.components.ProductionWorksheetDialog
+import com.example.ui.components.SavedDesignsDialog
+import com.example.ui.components.StandardAndViewToolbar
+import com.example.ui.components.ThreadChartPickerDialog
+import com.example.ui.components.WilcomMenuBar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun WilcomStudioScreen(
+    viewModel: WilcomViewModel,
+    onDarkChromeChanged: (Boolean) -> Unit
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val savedDesigns by viewModel.savedDesigns.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var showLetteringDialog by remember { mutableStateOf(false) }
+    var showMonogramDialog by remember { mutableStateOf(false) }
+    var showWorksheetDialog by remember { mutableStateOf(false) }
+    var showHoopDialog by remember { mutableStateOf(false) }
+    var showFabricDialog by remember { mutableStateOf(false) }
+    var showSavedDialog by remember { mutableStateOf(false) }
+    var showThreadChartDialog by remember { mutableStateOf(false) }
+    var pendingBackdropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingExportKind by remember { mutableStateOf("dst") }
+
+    LaunchedEffect(state.view.darkStudioChrome) {
+        onDarkChromeChanged(state.view.darkStudioChrome)
+    }
+
+    LaunchedEffect(state.statusMessage) {
+        val msg = state.statusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    // BackHandler closes dockers or cancels active digitizing before exiting
+    BackHandler(
+        enabled = state.dockers.colorObjectList ||
+            state.dockers.objectProperties ||
+            state.draftPoints.isNotEmpty() ||
+            state.draftColumnPairs.isNotEmpty() ||
+            state.slowRedraw.active
+    ) {
+        when {
+            state.slowRedraw.active -> viewModel.stopSlowRedraw()
+            state.draftPoints.isNotEmpty() || state.draftColumnPairs.isNotEmpty() -> viewModel.cancelDraft()
+            state.dockers.objectProperties -> viewModel.updateDockers { it.copy(objectProperties = false) }
+            state.dockers.colorObjectList -> viewModel.updateDockers { it.copy(colorObjectList = false) }
+        }
+    }
+
+    // Export Document Launcher (.DST / .EXP / .EMB.JSON)
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bytes = when (pendingExportKind) {
+                "exp" -> viewModel.buildExportBytes(MachineFormat.EXP)
+                "emb" -> viewModel.buildEmbJsonBytes()
+                else -> viewModel.buildExportBytes(MachineFormat.DST)
+            }
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    true
+                }.getOrDefault(false)
+            }
+            snackbarHostState.showSnackbar(
+                if (ok) {
+                    if (state.arabicUi) "تم تصدير الملف .${pendingExportKind.uppercase()} (${bytes.size} بايت)"
+                    else "Exported .${pendingExportKind.uppercase()} (${bytes.size} bytes)"
+                } else {
+                    if (state.arabicUi) "فشل التصدير" else "Export failed"
+                }
+            )
+        }
+    }
+
+    // Import .DST / .EMB.JSON Launcher
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val name = withContext(Dispatchers.IO) {
+                var result = "Imported.dst"
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) result = c.getString(idx)
+                }
+                result
+            }
+            val bytes = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+            if (bytes != null) {
+                viewModel.importFileBytes(name, bytes)
+            }
+        }
+    }
+
+    // Zero-permission Photo Picker for Backdrop / Auto-Digitize
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            }
+            if (bmp != null) {
+                pendingBackdropBitmap = bmp
+            }
+        }
+    }
+
+    fun launchExport(kind: String) {
+        pendingExportKind = kind
+        val baseName = state.activeDoc.name.substringBeforeLast(".")
+        val fileName = when (kind) {
+            "exp" -> "$baseName.exp"
+            "emb" -> "$baseName.emb.json"
+            else -> "$baseName.dst"
+        }
+        exportLauncher.launch(fileName)
+    }
+
+    CompositionLocalProvider(
+        LocalLayoutDirection provides if (state.arabicUi) LayoutDirection.Rtl else LayoutDirection.Ltr
+    ) {
+    Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        contentWindowInsets = WindowInsets.safeDrawing
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(innerPadding)
+        ) {
+            // 1. Wilcom Top Menu Bar
+            WilcomMenuBar(
+                state = state,
+                onNewDesign = { viewModel.newBlankDesignTab() },
+                onOpenSaved = { showSavedDialog = true },
+                onImportFile = { importLauncher.launch(arrayOf("*/*")) },
+                onSaveDesign = { viewModel.saveCurrentDesign() },
+                onExportDst = { launchExport("dst") },
+                onExportExp = { launchExport("exp") },
+                onExportEmb = { launchExport("emb") },
+                onShowWorksheet = { showWorksheetDialog = true },
+                onUndo = { viewModel.undo() },
+                onRedo = { viewModel.redo() },
+                onCopy = { viewModel.copySelected() },
+                onPaste = { viewModel.pasteClipboard() },
+                onDuplicate = { viewModel.duplicateSelected() },
+                onDelete = { viewModel.deleteSelected() },
+                onSelectAll = { viewModel.selectAll() },
+                onToggleTrueView = { viewModel.updateView { it.copy(trueView = !it.trueView) } },
+                onToggleGrid = { viewModel.updateView { it.copy(showGrid = !it.showGrid) } },
+                onToggleHoop = { viewModel.updateView { it.copy(showHoop = !it.showHoop) } },
+                onToggleNeedlePoints = { viewModel.updateView { it.copy(showNeedlePoints = !it.showNeedlePoints) } },
+                onToggleConnectors = { viewModel.updateView { it.copy(showConnectors = !it.showConnectors) } },
+                onToggleRulers = { viewModel.updateView { it.copy(showRulers = !it.showRulers) } },
+                onCycleFabric = {
+                    val values = CanvasFabric.entries
+                    val next = values[(values.indexOf(state.view.canvasFabric) + 1) % values.size]
+                    viewModel.updateView { it.copy(canvasFabric = next) }
+                },
+                onToggleSlowRedraw = { viewModel.toggleSlowRedraw() },
+                onConvertStitchType = { st -> viewModel.updateSelectedStitchParams { it.copy(stitchType = st) } },
+                onMirrorH = { viewModel.mirrorSelected(horizontal = true) },
+                onMirrorV = { viewModel.mirrorSelected(horizontal = false) },
+                onRotate90 = { viewModel.rotateSelected(90f) },
+                onCenterToHoop = { viewModel.alignSelectedToHoop() },
+                onShowHoopDialog = { showHoopDialog = true },
+                onShowFabricDialog = { showFabricDialog = true },
+                onToggleColorObjectList = {
+                    viewModel.updateDockers { it.copy(colorObjectList = !it.colorObjectList) }
+                },
+                onToggleProperties = {
+                    viewModel.updateDockers { it.copy(objectProperties = !it.objectProperties) }
+                },
+                onToggleThemeMode = {
+                    viewModel.updateView { it.copy(darkStudioChrome = !it.darkStudioChrome) }
+                },
+                onToggleArabic = { viewModel.toggleArabicUi() }
+            )
+
+            // 2. Document Tabs Strip
+            DocumentTabsBar(
+                state = state,
+                onSelectTab = { viewModel.switchTab(it) },
+                onCloseTab = { viewModel.closeTab(it) },
+                onNewTab = { viewModel.newBlankDesignTab() }
+            )
+
+            // 3. Standard & View Toolbar
+            StandardAndViewToolbar(
+                state = state,
+                onNew = { viewModel.newBlankDesignTab() },
+                onOpenSaved = { showSavedDialog = true },
+                onSave = { viewModel.saveCurrentDesign() },
+                onExportDst = { launchExport("dst") },
+                onUndo = { viewModel.undo() },
+                onRedo = { viewModel.redo() },
+                onDuplicate = { viewModel.duplicateSelected() },
+                onDelete = { viewModel.deleteSelected() },
+                onToggleTrueView = { viewModel.updateView { it.copy(trueView = !it.trueView) } },
+                onToggleGrid = { viewModel.updateView { it.copy(showGrid = !it.showGrid) } },
+                onToggleHoop = { viewModel.updateView { it.copy(showHoop = !it.showHoop) } },
+                onToggleSlowRedraw = { viewModel.toggleSlowRedraw() },
+                onZoomIn = { viewModel.zoomIn() },
+                onZoomOut = { viewModel.zoomOut() },
+                onZoomFit = { viewModel.zoomToFit() }
+            )
+            HorizontalDivider()
+
+            // 4. Main Workspace: Left Toolbox + Center CAD Viewport + Right Dockers
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                val isWide = maxWidth >= 720.dp
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    // Left Digitizing Toolbox
+                    LeftDigitizingToolbox(
+                        state = state,
+                        onSelectTool = { viewModel.selectTool(it) },
+                        onOpenLettering = { showLetteringDialog = true },
+                        onOpenMonogram = { showMonogramDialog = true },
+                        onPickBackdropImage = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    )
+
+                    // Center CAD Canvas Viewport
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        EmbroideryCanvasViewport(
+                            state = state,
+                            onSelectObject = { viewModel.selectObject(it) },
+                            onCursorMove = { viewModel.updateCursorMm(it) },
+                            onZoomPan = { z, p -> viewModel.setZoomAndPan(z, p) },
+                            onAddDraftPoint = { viewModel.addDraftPoint(it) },
+                            onUndoDraftPoint = { viewModel.undoDraftPoint() },
+                            onCancelDraft = { viewModel.cancelDraft() },
+                            onFinishDraft = { viewModel.finishDraft() },
+                            onCommitDragUndo = { viewModel.commitUndoSnapshotBeforeDrag() },
+                            onTranslateSelected = { dx, dy -> viewModel.translateSelected(dx, dy) },
+                            onScaleSelected = { sx, sy, piv -> viewModel.scaleSelected(sx, sy, piv) },
+                            onRotateSelected = { deg, piv -> viewModel.rotateSelected(deg, piv, recordUndo = false) },
+                            onUpdateStitchAngle = { deg ->
+                                viewModel.updateSelectedStitchParams { it.copy(stitchAngleDeg = deg) }
+                            },
+                            onUpdateReshapeNode = { objId, isRailB, idx, pt ->
+                                viewModel.updateReshapeNode(objId, isRailB, idx, pt)
+                            },
+                            onAddPrimitive = { tool, p1, p2 -> viewModel.addDrawnPrimitive(tool, p1, p2) },
+                            onMeasureSegment = { a, b -> viewModel.setMeasureSegment(a, b) }
+                        )
+
+                        // On compact portrait screens, dockers slide over right edge
+                        if (!isWide) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                            ) {
+                                AnimatedVisibility(visible = state.dockers.colorObjectList) {
+                                    ColorObjectListDocker(
+                                        state = state,
+                                        onSelectObject = { viewModel.selectObject(it) },
+                                        onToggleVisible = { viewModel.toggleObjectVisible(it) },
+                                        onToggleLocked = { viewModel.toggleObjectLocked(it) },
+                                        onMoveSequence = { id, d -> viewModel.moveObjectSequence(id, d) },
+                                        onToggleByColor = {
+                                            viewModel.updateDockers { it.copy(colorListByColor = !it.colorListByColor) }
+                                        },
+                                        onClose = { viewModel.updateDockers { it.copy(colorObjectList = false) } }
+                                    )
+                                }
+                                AnimatedVisibility(visible = state.dockers.objectProperties) {
+                                    ObjectPropertiesDocker(
+                                        state = state,
+                                        onUpdateParams = { viewModel.updateSelectedStitchParams(it) },
+                                        onUpdateExactSize = { w, h, cx, cy -> viewModel.updateSelectedExactSize(w, h, cx, cy) },
+                                        onMirrorH = { viewModel.mirrorSelected(true) },
+                                        onMirrorV = { viewModel.mirrorSelected(false) },
+                                        onRotate90 = { viewModel.rotateSelected(90f) },
+                                        onCenterToHoop = { viewModel.alignSelectedToHoop() },
+                                        onClose = { viewModel.updateDockers { it.copy(objectProperties = false) } }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // On wide / tablet screens, dockers sit cleanly beside canvas
+                    if (isWide) {
+                        AnimatedVisibility(visible = state.dockers.colorObjectList) {
+                            ColorObjectListDocker(
+                                state = state,
+                                onSelectObject = { viewModel.selectObject(it) },
+                                onToggleVisible = { viewModel.toggleObjectVisible(it) },
+                                onToggleLocked = { viewModel.toggleObjectLocked(it) },
+                                onMoveSequence = { id, d -> viewModel.moveObjectSequence(id, d) },
+                                onToggleByColor = {
+                                    viewModel.updateDockers { it.copy(colorListByColor = !it.colorListByColor) }
+                                },
+                                onClose = { viewModel.updateDockers { it.copy(colorObjectList = false) } }
+                            )
+                        }
+                        AnimatedVisibility(visible = state.dockers.objectProperties) {
+                            ObjectPropertiesDocker(
+                                state = state,
+                                onUpdateParams = { viewModel.updateSelectedStitchParams(it) },
+                                onUpdateExactSize = { w, h, cx, cy -> viewModel.updateSelectedExactSize(w, h, cx, cy) },
+                                onMirrorH = { viewModel.mirrorSelected(true) },
+                                onMirrorV = { viewModel.mirrorSelected(false) },
+                                onRotate90 = { viewModel.rotateSelected(90f) },
+                                onCenterToHoop = { viewModel.alignSelectedToHoop() },
+                                onClose = { viewModel.updateDockers { it.copy(objectProperties = false) } }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Bottom My Threads Palette + Slow Redraw Player + Status Bar
+            BottomPaletteAndStatusBar(
+                state = state,
+                onSelectColor = { viewModel.setActiveColor(it) },
+                onOpenThreadChart = { showThreadChartDialog = true },
+                onToggleColorObjectList = {
+                    viewModel.updateDockers { it.copy(colorObjectList = !it.colorObjectList) }
+                },
+                onToggleProperties = {
+                    viewModel.updateDockers { it.copy(objectProperties = !it.objectProperties) }
+                },
+                onTogglePlayPauseSlowRedraw = { viewModel.togglePlayPauseSlowRedraw() },
+                onStopSlowRedraw = { viewModel.stopSlowRedraw() },
+                onScrubSlowRedraw = { viewModel.scrubSlowRedraw(it) },
+                onChangeSlowRedrawSpeed = { viewModel.setSlowRedrawSpeed(it) }
+            )
+        }
+    }
+
+    // --- Modals ---
+    if (showLetteringDialog) {
+        LetteringDialog(
+            arabicUi = state.arabicUi,
+            onDismiss = { showLetteringDialog = false },
+            onConfirm = { text, h, sp, fs, curve, rad, st ->
+                viewModel.addLetteringObject(text, h, sp, fs, curve, rad, st)
+                showLetteringDialog = false
+            }
+        )
+    }
+
+    if (showMonogramDialog) {
+        MonogramDialog(
+            arabicUi = state.arabicUi,
+            onDismiss = { showMonogramDialog = false },
+            onConfirm = { initials, frameStyle, h ->
+                viewModel.addMonogramObject(initials, frameStyle, h)
+                showMonogramDialog = false
+            }
+        )
+    }
+
+    if (showWorksheetDialog) {
+        ProductionWorksheetDialog(
+            doc = state.activeDoc,
+            arabicUi = state.arabicUi,
+            onDismiss = { showWorksheetDialog = false },
+            onExportDst = { launchExport("dst") }
+        )
+    }
+
+    if (showHoopDialog) {
+        HoopSelectionDialog(
+            currentHoopId = state.activeDoc.hoopId,
+            arabicUi = state.arabicUi,
+            onSelect = { viewModel.setHoop(it) },
+            onDismiss = { showHoopDialog = false }
+        )
+    }
+
+    if (showFabricDialog) {
+        FabricAssistantDialog(
+            currentFabricId = state.activeDoc.fabricId,
+            arabicUi = state.arabicUi,
+            onSelect = { viewModel.setFabricPreset(it) },
+            onDismiss = { showFabricDialog = false }
+        )
+    }
+
+    if (showSavedDialog) {
+        SavedDesignsDialog(
+            designs = savedDesigns,
+            arabicUi = state.arabicUi,
+            onOpenSaved = { viewModel.loadSavedDesign(it) },
+            onDeleteSaved = { viewModel.deleteSavedDesign(it) },
+            onOpenFloralTemplate = { viewModel.openFloralTemplateTab() },
+            onImportExternalFile = { importLauncher.launch(arrayOf("*/*")) },
+            onDismiss = { showSavedDialog = false }
+        )
+    }
+
+    if (showThreadChartDialog) {
+        ThreadChartPickerDialog(
+            arabicUi = state.arabicUi,
+            onAddThread = { viewModel.addThreadToPalette(it) },
+            onDismiss = { showThreadChartDialog = false }
+        )
+    }
+
+    val bmp = pendingBackdropBitmap
+    if (bmp != null) {
+        BackdropActionDialog(
+            bitmap = bmp,
+            arabicUi = state.arabicUi,
+            onPlaceBackdropOnly = { viewModel.setBackdropBitmap(bmp, autoDigitizeNow = false) },
+            onAutoDigitize = { viewModel.setBackdropBitmap(bmp, autoDigitizeNow = true) },
+            onDismiss = { pendingBackdropBitmap = null }
+        )
+    }
+    }
+}
