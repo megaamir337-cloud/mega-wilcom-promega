@@ -33,7 +33,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -112,31 +114,59 @@ private enum class DragMode {
 
 private data class StitchRenderPaths(
     val stitchPath: Path,
-    val jumpPath: Path
+    val lodStitchPath: Path,
+    val jumpPath: Path,
+    val totalCount: Int
 )
 
 private fun buildRenderPaths(stitches: List<StitchPoint>): StitchRenderPaths {
     val stitchPath = Path()
+    val lodStitchPath = Path()
     val jumpPath = Path()
+    val useLod = stitches.size > 1200
     if (stitches.size >= 2) {
         var inStitchChain = false
+        var lastLodX = stitches[0].x
+        var lastLodY = stitches[0].y
+        var inLodChain = false
         for (i in 0 until stitches.size - 1) {
             val a = stitches[i]
             val b = stitches[i + 1]
-            if (b.kind == StitchKind.JUMP || b.kind == StitchKind.TRIM) {
+            val isExplicitJump = b.kind == StitchKind.JUMP || b.kind == StitchKind.TRIM
+            val segDist = hypot(b.x - a.x, b.y - a.y)
+            if (isExplicitJump || segDist > 8.0f) {
                 jumpPath.moveTo(a.x, a.y)
                 jumpPath.lineTo(b.x, b.y)
                 inStitchChain = false
+                inLodChain = false
             } else {
                 if (!inStitchChain) {
                     stitchPath.moveTo(a.x, a.y)
                     inStitchChain = true
                 }
                 stitchPath.lineTo(b.x, b.y)
+                if (useLod) {
+                    if (!inLodChain) {
+                        lodStitchPath.moveTo(a.x, a.y)
+                        lastLodX = a.x
+                        lastLodY = a.y
+                        inLodChain = true
+                    }
+                    if (hypot(b.x - lastLodX, b.y - lastLodY) >= 0.85f || i == stitches.size - 2) {
+                        lodStitchPath.lineTo(b.x, b.y)
+                        lastLodX = b.x
+                        lastLodY = b.y
+                    }
+                }
             }
         }
     }
-    return StitchRenderPaths(stitchPath, jumpPath)
+    return StitchRenderPaths(
+        stitchPath = stitchPath,
+        lodStitchPath = if (useLod) lodStitchPath else stitchPath,
+        jumpPath = jumpPath,
+        totalCount = stitches.size
+    )
 }
 
 @Composable
@@ -158,6 +188,7 @@ fun EmbroideryCanvasViewport(
     onAddPrimitive: (ToolMode, PointMm, PointMm) -> Unit,
     onMeasureSegment: (PointMm?, PointMm?) -> Unit,
     onZoomBox: (PointMm, PointMm, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
+    onViewportMeasured: (Float, Float, Float) -> Unit = { _, _, _ -> },
     onSelectPartBox: (PointMm, PointMm) -> Unit = { _, _ -> },
     onDeleteSelected: () -> Unit = {},
     onBreakApartParts: () -> Unit = {},
@@ -170,33 +201,56 @@ fun EmbroideryCanvasViewport(
     val textMeasurer = rememberTextMeasurer()
 
     var canvasSize by remember { mutableStateOf(IntSize(800, 800)) }
-    // Base scale: 3.2 px per mm at zoom = 1.0 (auto-fits comfortably on phone & tablet)
     val basePxPerMm = remember(canvasSize) {
         (min(canvasSize.width, canvasSize.height).toFloat() / 165f).coerceIn(1.8f, 6.5f)
     }
-    val pxPerMm = basePxPerMm * state.zoom
+
+    // Local high-frequency zoom/pan state avoids full-screen ViewModel recomposition during pinch/pan
+    var liveZoom by remember { mutableFloatStateOf(state.zoom) }
+    var livePanMm by remember { mutableStateOf(state.panMm) }
+    var isGestureStreaming by remember { mutableStateOf(false) }
+    var panToolMeasureMode by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.zoom, state.panMm) {
+        if (!isGestureStreaming) {
+            liveZoom = state.zoom
+            livePanMm = state.panMm
+        }
+    }
+
+    LaunchedEffect(liveZoom, livePanMm) {
+        if (isGestureStreaming) {
+            kotlinx.coroutines.delay(90L)
+            isGestureStreaming = false
+            onZoomPan(liveZoom, livePanMm)
+        }
+    }
+
+    val pxPerMm = basePxPerMm * liveZoom
 
     val latestState by rememberUpdatedState(state)
     val latestDoc by rememberUpdatedState(doc)
     val latestCanvasSize by rememberUpdatedState(canvasSize)
     val latestBasePxPerMm by rememberUpdatedState(basePxPerMm)
     val latestPxPerMm by rememberUpdatedState(pxPerMm)
+    val latestLiveZoom by rememberUpdatedState(liveZoom)
+    val latestLivePanMm by rememberUpdatedState(livePanMm)
 
     fun mmToPx(p: PointMm): Offset {
-        val s = latestState
         val sz = latestCanvasSize
+        val pan = latestLivePanMm
         val scale = latestPxPerMm
-        val cx = sz.width * 0.5f + s.panMm.x * scale
-        val cy = sz.height * 0.5f + s.panMm.y * scale
+        val cx = sz.width * 0.5f + pan.x * scale
+        val cy = sz.height * 0.5f + pan.y * scale
         return Offset(cx + p.x * scale, cy + p.y * scale)
     }
 
     fun pxToMm(o: Offset): PointMm {
-        val s = latestState
         val sz = latestCanvasSize
+        val pan = latestLivePanMm
         val scale = latestPxPerMm
-        val cx = sz.width * 0.5f + s.panMm.x * scale
-        val cy = sz.height * 0.5f + s.panMm.y * scale
+        val cx = sz.width * 0.5f + pan.x * scale
+        val cy = sz.height * 0.5f + pan.y * scale
         return PointMm((o.x - cx) / scale, (o.y - cy) / scale)
     }
 
@@ -244,7 +298,7 @@ fun EmbroideryCanvasViewport(
                 }
                 TopRulerBar(
                     widthPx = canvasSize.width.toFloat(),
-                    panXMm = state.panMm.x,
+                    panXMm = livePanMm.x,
                     pxPerMm = pxPerMm,
                     cursorXMm = state.cursorMm.x,
                     textMeasurer = textMeasurer,
@@ -260,7 +314,7 @@ fun EmbroideryCanvasViewport(
             if (state.view.showRulers) {
                 LeftRulerBar(
                     heightPx = canvasSize.height.toFloat(),
-                    panYMm = state.panMm.y,
+                    panYMm = livePanMm.y,
                     pxPerMm = pxPerMm,
                     cursorYMm = state.cursorMm.y,
                     textMeasurer = textMeasurer,
@@ -282,21 +336,36 @@ fun EmbroideryCanvasViewport(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer()
-                        .onSizeChanged { canvasSize = it }
-                        // Two-finger pinch zoom & pan always smooth without pointerInput restarts
+                        .onSizeChanged { newSize ->
+                            canvasSize = newSize
+                            val base = (min(newSize.width, newSize.height).toFloat() / 165f).coerceIn(1.8f, 6.5f)
+                            onViewportMeasured(newSize.width.toFloat(), newSize.height.toFloat(), base)
+                        }
+                        // Two-finger focal-point pinch zoom & pan (or 1-finger smooth pan in PAN mode)
                         .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoomChange, _ ->
+                            detectTransformGestures { centroid, pan, zoomChange, _ ->
                                 val s = latestState
-                                val scale = latestPxPerMm
+                                val oldZoom = latestLiveZoom
+                                val oldPan = latestLivePanMm
+                                val sz = latestCanvasSize
+                                val base = latestBasePxPerMm
+                                val oldScale = base * oldZoom
                                 val isPinch = abs(zoomChange - 1f) > 0.002f
-                                val isPanTool = s.activeTool == ToolMode.PAN_MEASURE
+                                val isPanTool = s.activeTool == ToolMode.PAN_MEASURE && !panToolMeasureMode
                                 if (isPinch || isPanTool) {
-                                    val newZoom = (s.zoom * zoomChange).coerceIn(0.35f, 8.0f)
-                                    val newPan = PointMm(
-                                        s.panMm.x + pan.x / scale,
-                                        s.panMm.y + pan.y / scale
-                                    )
-                                    onZoomPan(newZoom, newPan)
+                                    val newZoom = (oldZoom * zoomChange).coerceIn(0.05f, 25.0f)
+                                    val newScale = base * newZoom
+                                    val oldCx = sz.width * 0.5f + oldPan.x * oldScale
+                                    val oldCy = sz.height * 0.5f + oldPan.y * oldScale
+                                    val focalMmX = (centroid.x - oldCx) / oldScale
+                                    val focalMmY = (centroid.y - oldCy) / oldScale
+                                    val targetScreenX = centroid.x + pan.x
+                                    val targetScreenY = centroid.y + pan.y
+                                    val newPanX = (targetScreenX - sz.width * 0.5f) / newScale - focalMmX
+                                    val newPanY = (targetScreenY - sz.height * 0.5f) / newScale - focalMmY
+                                    isGestureStreaming = true
+                                    liveZoom = newZoom
+                                    livePanMm = PointMm(newPanX, newPanY)
                                 }
                             }
                         }
@@ -380,8 +449,12 @@ fun EmbroideryCanvasViewport(
                                             }
                                         }
                                         ToolMode.PAN_MEASURE -> {
-                                            dragMode = DragMode.MEASURE
-                                            onMeasureSegment(mm, mm)
+                                            if (panToolMeasureMode) {
+                                                dragMode = DragMode.MEASURE
+                                                onMeasureSegment(mm, mm)
+                                            } else {
+                                                dragMode = DragMode.NONE
+                                            }
                                         }
                                         ToolMode.RECTANGLE, ToolMode.ELLIPSE, ToolMode.STAR, ToolMode.HEART -> {
                                             dragMode = DragMode.DRAW_PRIMITIVE
@@ -586,8 +659,9 @@ fun EmbroideryCanvasViewport(
                     }
 
                     // 4. Embroidery Objects / Stitches (or Slow Redraw Slice)
-                    val cx = canvasSize.width * 0.5f + state.panMm.x * pxPerMm
-                    val cy = canvasSize.height * 0.5f + state.panMm.y * pxPerMm
+                    val cx = canvasSize.width * 0.5f + livePanMm.x * pxPerMm
+                    val cy = canvasSize.height * 0.5f + livePanMm.y * pxPerMm
+                    val fabricIsDark = state.view.canvasFabric == CanvasFabric.NAVY_DENIM || state.view.canvasFabric == CanvasFabric.BLACK_TWILL
                     if (state.slowRedraw.active) {
                         drawSlowRedrawStitches(
                             objects = doc.objects,
@@ -597,6 +671,7 @@ fun EmbroideryCanvasViewport(
                             pxPerMm = pxPerMm,
                             originX = cx,
                             originY = cy,
+                            fabricIsDark = fabricIsDark,
                             mmToPx = ::mmToPx
                         )
                     } else {
@@ -608,7 +683,9 @@ fun EmbroideryCanvasViewport(
                                 paths = cachedPaths[obj.id],
                                 color = threadColor,
                                 trueView = state.view.trueView,
-                                showNeedlePoints = state.view.showNeedlePoints,
+                                fastGesture = isGestureStreaming,
+                                fabricIsDark = fabricIsDark,
+                                showNeedlePoints = state.view.showNeedlePoints && !isGestureStreaming,
                                 showConnectors = state.view.showConnectors,
                                 showOutlines = state.view.showOutlines,
                                 pxPerMm = pxPerMm,
@@ -856,6 +933,46 @@ fun EmbroideryCanvasViewport(
                             }
                         }
                     }
+                } else if (state.activeTool == ToolMode.PAN_MEASURE) {
+                    val ar = state.arabicUi
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        tonalElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    panToolMeasureMode = false
+                                    onMeasureSegment(null, null)
+                                },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = if (!panToolMeasureMode) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (!panToolMeasureMode) Color.White else MaterialTheme.colorScheme.onSurface
+                                ),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text(if (ar) "تحريك سريع" else "Pan", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            FilledTonalButton(
+                                onClick = { panToolMeasureMode = true },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = if (panToolMeasureMode) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (panToolMeasureMode) Color.White else MaterialTheme.colorScheme.onSurface
+                                ),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text(if (ar) "مسطرة القياس" else "Measure", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -874,8 +991,14 @@ private fun DrawScope.drawFabricAndGrid(
     if (showGrid) {
         val majorPath = Path()
         val axisPath = Path()
-        val range = 180
-        for (mm in -range..range step 10) {
+        val stepMm = when {
+            pxPerMm < 0.7f -> 50
+            pxPerMm < 1.5f -> 20
+            pxPerMm > 14f -> 5
+            else -> 10
+        }
+        val range = if (pxPerMm < 0.8f) 400 else 200
+        for (mm in -range..range step stepMm) {
             val vStart = mmToPx(PointMm(mm.toFloat(), -range.toFloat()))
             val vEnd = mmToPx(PointMm(mm.toFloat(), range.toFloat()))
             val hStart = mmToPx(PointMm(-range.toFloat(), mm.toFloat()))
@@ -956,6 +1079,8 @@ private fun DrawScope.drawEmbroideryObjectCached(
     paths: StitchRenderPaths?,
     color: Color,
     trueView: Boolean,
+    fastGesture: Boolean,
+    fabricIsDark: Boolean,
     showNeedlePoints: Boolean,
     showConnectors: Boolean,
     showOutlines: Boolean,
@@ -965,7 +1090,15 @@ private fun DrawScope.drawEmbroideryObjectCached(
     mmToPx: (PointMm) -> Offset
 ) {
     if (paths != null && obj.cachedStitches.size >= 2) {
-        val threadMm = (0.36f).coerceIn(1.2f / pxPerMm, 5.5f / pxPerMm)
+        val activePath = if ((fastGesture || pxPerMm < 1.9f) && paths.totalCount > 1200) {
+            paths.lodStitchPath
+        } else {
+            paths.stitchPath
+        }
+        val threadMm = (0.38f).coerceIn(1.35f / pxPerMm, 6.0f / pxPerMm)
+        val threadLuma = 0.299f * color.red + 0.587f * color.green + 0.114f * color.blue
+        val needsContrastHalo = (!fabricIsDark && threadLuma > 0.78f) || (fabricIsDark && threadLuma < 0.22f)
+
         if (showConnectors) {
             withTransform({
                 translate(originX, originY)
@@ -983,30 +1116,39 @@ private fun DrawScope.drawEmbroideryObjectCached(
         }
 
         if (trueView) {
-            val shadowColor = Color.Black.copy(alpha = 0.28f)
-            val highlightColor = lerp(color, Color.White, 0.42f).copy(alpha = 0.52f)
-            withTransform({
-                translate(originX + 0.8f, originY + 1.0f)
-                scale(pxPerMm, pxPerMm, Offset.Zero)
-            }) {
-                drawPath(
-                    path = paths.stitchPath,
-                    color = shadowColor,
-                    style = Stroke(width = threadMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
+            val shadowColor = Color.Black.copy(alpha = 0.26f)
+            val highlightColor = lerp(color, Color.White, 0.40f).copy(alpha = 0.50f)
+            if (!fastGesture) {
+                withTransform({
+                    translate(originX + 0.8f, originY + 1.0f)
+                    scale(pxPerMm, pxPerMm, Offset.Zero)
+                }) {
+                    drawPath(
+                        path = activePath,
+                        color = shadowColor,
+                        style = Stroke(width = threadMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
             }
             withTransform({
                 translate(originX, originY)
                 scale(pxPerMm, pxPerMm, Offset.Zero)
             }) {
+                if (needsContrastHalo) {
+                    drawPath(
+                        path = activePath,
+                        color = if (fabricIsDark) Color.White.copy(alpha = 0.45f) else Color(0xFF475569).copy(alpha = 0.55f),
+                        style = Stroke(width = threadMm + 1.3f / pxPerMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
                 drawPath(
-                    path = paths.stitchPath,
+                    path = activePath,
                     color = color,
                     style = Stroke(width = threadMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
-                if (threadMm * pxPerMm >= 2.0f) {
+                if (!fastGesture && threadMm * pxPerMm >= 2.1f && !needsContrastHalo) {
                     drawPath(
-                        path = paths.stitchPath,
+                        path = activePath,
                         color = highlightColor,
                         style = Stroke(
                             width = (threadMm * 0.34f).coerceAtLeast(0.7f / pxPerMm),
@@ -1021,16 +1163,25 @@ private fun DrawScope.drawEmbroideryObjectCached(
                 translate(originX, originY)
                 scale(pxPerMm, pxPerMm, Offset.Zero)
             }) {
+                if (needsContrastHalo) {
+                    drawPath(
+                        path = activePath,
+                        color = if (fabricIsDark) Color.White.copy(alpha = 0.45f) else Color(0xFF475569).copy(alpha = 0.55f),
+                        style = Stroke(width = 2.4f / pxPerMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
                 drawPath(
-                    path = paths.stitchPath,
+                    path = activePath,
                     color = color,
-                    style = Stroke(width = 1.25f / pxPerMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = 1.4f / pxPerMm, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
         }
 
         if (showNeedlePoints) {
-            for (s in obj.cachedStitches) {
+            val stride = if (obj.cachedStitches.size > 4000 && pxPerMm < 6f) 2 else 1
+            for (idx in obj.cachedStitches.indices step stride) {
+                val s = obj.cachedStitches[idx]
                 val p = mmToPx(PointMm(s.x, s.y))
                 drawCircle(color = Color.Black, radius = 1.8f, center = p)
                 drawCircle(color = Color.White, radius = 1.0f, center = p)
@@ -1152,6 +1303,7 @@ private fun DrawScope.drawSlowRedrawStitches(
     pxPerMm: Float,
     originX: Float,
     originY: Float,
+    fabricIsDark: Boolean,
     mmToPx: (PointMm) -> Offset
 ) {
     var consumed = 0
@@ -1171,6 +1323,8 @@ private fun DrawScope.drawSlowRedrawStitches(
             paths = paths,
             color = color,
             trueView = trueView,
+            fastGesture = false,
+            fabricIsDark = fabricIsDark,
             showNeedlePoints = false,
             showConnectors = true,
             showOutlines = false,
@@ -1200,7 +1354,7 @@ private fun DrawScope.drawStartEndMarkers(
     textMeasurer: TextMeasurer
 ) {
     val samePoint = startPt != null && endPt != null && hypot(startPt.x - endPt.x, startPt.y - endPt.y) < 0.25f
-    if (samePoint && startPt != null) {
+    if (samePoint) {
         val p = mmToPx(startPt)
         val r = 9f
         val diamond = Path().apply {
@@ -1447,15 +1601,23 @@ private fun TopRulerBar(
     val tickColor = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier = modifier.background(bg)) {
         val cx = size.width * 0.5f + panXMm * pxPerMm
-        val minMm = floor((-cx / pxPerMm) / 10f).toInt() * 10
-        val maxMm = ceil(((size.width - cx) / pxPerMm) / 10f).toInt() * 10
-        for (mm in minMm..maxMm step 5) {
+        val labelStep = when {
+            pxPerMm < 0.5f -> 100
+            pxPerMm < 1.2f -> 50
+            pxPerMm < 3.0f -> 20
+            pxPerMm > 14f -> 5
+            else -> 10
+        }
+        val tickStep = max(1, labelStep / 2)
+        val minMm = floor((-cx / pxPerMm) / labelStep.toFloat()).toInt() * labelStep
+        val maxMm = ceil(((size.width - cx) / pxPerMm) / labelStep.toFloat()).toInt() * labelStep
+        for (mm in minMm..maxMm step tickStep) {
             val x = cx + mm * pxPerMm
             if (x < 0f || x > size.width) continue
-            val isMajor = mm % 20 == 0 || mm == 0
+            val isMajor = mm % labelStep == 0 || mm == 0
             val tickH = if (isMajor) 10f else 5f
             drawLine(tickColor.copy(alpha = 0.7f), Offset(x, size.height - tickH), Offset(x, size.height), strokeWidth = 1f)
-            if (mm % 20 == 0) {
+            if (isMajor) {
                 drawText(
                     textMeasurer = textMeasurer,
                     text = "$mm",
@@ -1484,15 +1646,23 @@ private fun LeftRulerBar(
     val tickColor = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier = modifier.background(bg)) {
         val cy = size.height * 0.5f + panYMm * pxPerMm
-        val minMm = floor((-cy / pxPerMm) / 10f).toInt() * 10
-        val maxMm = ceil(((size.height - cy) / pxPerMm) / 10f).toInt() * 10
-        for (mm in minMm..maxMm step 5) {
+        val labelStep = when {
+            pxPerMm < 0.5f -> 100
+            pxPerMm < 1.2f -> 50
+            pxPerMm < 3.0f -> 20
+            pxPerMm > 14f -> 5
+            else -> 10
+        }
+        val tickStep = max(1, labelStep / 2)
+        val minMm = floor((-cy / pxPerMm) / labelStep.toFloat()).toInt() * labelStep
+        val maxMm = ceil(((size.height - cy) / pxPerMm) / labelStep.toFloat()).toInt() * labelStep
+        for (mm in minMm..maxMm step tickStep) {
             val y = cy + mm * pxPerMm
             if (y < 0f || y > size.height) continue
-            val isMajor = mm % 20 == 0 || mm == 0
+            val isMajor = mm % labelStep == 0 || mm == 0
             val tickW = if (isMajor) 10f else 5f
             drawLine(tickColor.copy(alpha = 0.7f), Offset(size.width - tickW, y), Offset(size.width, y), strokeWidth = 1f)
-            if (mm % 20 == 0) {
+            if (isMajor) {
                 drawText(
                     textMeasurer = textMeasurer,
                     text = "$mm",

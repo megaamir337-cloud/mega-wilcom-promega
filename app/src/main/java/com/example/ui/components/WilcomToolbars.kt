@@ -123,6 +123,9 @@ fun WilcomMenuBar(
     onConvertStitchType: (StitchType) -> Unit,
     onShowThinDensityDialog: () -> Unit,
     onShowSplitDesignDialog: () -> Unit,
+    onShowResizeDialog: () -> Unit,
+    onShowColorManagerDialog: () -> Unit,
+    onShowMergeDialog: () -> Unit,
     onStartEndAtLastStitch: () -> Unit,
     onShowStartEndDialog: () -> Unit,
     onMirrorH: () -> Unit,
@@ -159,6 +162,7 @@ fun WilcomMenuBar(
             DropdownMenuItem(text = { Text(if (ar) "تصميم جديد" else "New Design") }, onClick = { closeAndRun(onNewDesign) })
             DropdownMenuItem(text = { Text(if (ar) "التصاميم المحفوظة" else "Open Saved Designs") }, onClick = { closeAndRun(onOpenSaved) })
             DropdownMenuItem(text = { Text(if (ar) "استيراد ملف DST / EMB" else "Import .DST / .EMB File") }, onClick = { closeAndRun(onImportFile) })
+            DropdownMenuItem(text = { Text(if (ar) "دمج تصميمين معاً بسلاسة..." else "Merge Two Designs...") }, onClick = { closeAndRun(onShowMergeDialog) })
             DropdownMenuItem(text = { Text(if (ar) "حفظ التصميم" else "Save Design (.EMB)") }, onClick = { closeAndRun(onSaveDesign) })
             HorizontalDivider()
             DropdownMenuItem(text = { Text(if (ar) "تصدير ماكينة Tajima (.DST)" else "Export Machine File (.DST)") }, onClick = { closeAndRun(onExportDst) })
@@ -232,8 +236,12 @@ fun WilcomMenuBar(
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى أبليكية" else "Convert to Appliqué") }, onClick = { closeAndRun { onConvertStitchType(StitchType.APPLIQUE) } })
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text(if (ar) "خف كثافة الغرز..." else "Reduce Stitch Density...") },
+                text = { Text(if (ar) "خف كثافة لون أو كل الألوان..." else "Thin Color / All Colors Density...") },
                 onClick = { closeAndRun(onShowThinDensityDialog) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "إدارة الألوان (دمج / فصل / حذف / إضافة)..." else "Color Manager (Merge / Split / Delete)...") },
+                onClick = { closeAndRun(onShowColorManagerDialog) }
             )
             DropdownMenuItem(
                 text = { Text(if (ar) "فصل التصميم (مع حفظ البداية والنهاية)..." else "Split Design (Keep Start & End)...") },
@@ -259,6 +267,8 @@ fun WilcomMenuBar(
         }
 
         MenuButton(label = if (ar) "ترتيب" else "Arrange", tag = "menu_arrange") { closeAndRun ->
+            DropdownMenuItem(text = { Text(if (ar) "تصغير أو تكبير الطول والعرض..." else "Resize Width & Height...") }, onClick = { closeAndRun(onShowResizeDialog) })
+            HorizontalDivider()
             DropdownMenuItem(text = { Text(if (ar) "قلب أفقي" else "Mirror Horizontal") }, onClick = { closeAndRun(onMirrorH) })
             DropdownMenuItem(text = { Text(if (ar) "قلب رأسي" else "Mirror Vertical") }, onClick = { closeAndRun(onMirrorV) })
             DropdownMenuItem(text = { Text(if (ar) "تدوير 90°" else "Rotate 90° CW") }, onClick = { closeAndRun(onRotate90) })
@@ -419,6 +429,9 @@ fun StandardAndViewToolbar(
     onBreakApartParts: () -> Unit,
     onShowThinDensityDialog: () -> Unit,
     onShowSplitDesignDialog: () -> Unit,
+    onShowResizeDialog: () -> Unit,
+    onShowColorManagerDialog: () -> Unit,
+    onShowMergeDialog: () -> Unit,
     onStartEndAtLastStitch: () -> Unit
 ) {
     val ar = state.arabicUi
@@ -476,6 +489,24 @@ fun StandardAndViewToolbar(
             active = false,
             tag = "toolbar_break_parts",
             onClick = onBreakApartParts
+        )
+        ToolbarChipBtn(
+            label = if (ar) "تغيير الحجم" else "Resize",
+            active = false,
+            tag = "toolbar_resize_design",
+            onClick = onShowResizeDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "إدارة الألوان" else "Colors",
+            active = false,
+            tag = "toolbar_color_manager",
+            onClick = onShowColorManagerDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "دمج تصميمين" else "Merge",
+            active = false,
+            tag = "toolbar_merge_designs",
+            onClick = onShowMergeDialog
         )
         ToolbarChipBtn(
             label = if (ar) "خف الغرز" else "Thin",

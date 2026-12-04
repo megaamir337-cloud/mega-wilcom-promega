@@ -110,6 +110,7 @@ object DesignSerializer {
                     geomObj.put("curve", g.curve.name)
                     geomObj.put("arcRadiusMm", g.arcRadiusMm.toDouble())
                     geomObj.put("rotationDeg", g.rotationDeg.toDouble())
+                    geomObj.put("widthScale", g.widthScale.toDouble())
                 }
                 is ObjectGeometry.RawStitchBlock -> {
                     geomObj.put("type", "raw")
@@ -175,7 +176,8 @@ object DesignSerializer {
                     fontStyle = enumValueOrDefault(gObj.optString("fontStyle"), LetteringFontStyle.BLOCK),
                     curve = enumValueOrDefault(gObj.optString("curve"), LetteringCurve.STRAIGHT),
                     arcRadiusMm = gObj.optDouble("arcRadiusMm", 60.0).toFloat(),
-                    rotationDeg = gObj.optDouble("rotationDeg", 0.0).toFloat()
+                    rotationDeg = gObj.optDouble("rotationDeg", 0.0).toFloat(),
+                    widthScale = gObj.optDouble("widthScale", 1.0).toFloat()
                 )
                 "raw" -> ObjectGeometry.RawStitchBlock(decodePoints(gObj.getJSONArray("stitches")))
                 else -> return@mapNotNull null

@@ -107,4 +107,14 @@ object ThreadCatalog {
     fun hoopById(id: String): HoopSpec = hoops.find { it.id == id } ?: hoops[2]
 
     fun fabricById(id: String): FabricPreset = fabricPresets.find { it.id == id } ?: fabricPresets[0]
+
+    /**
+     * Distinct, high-contrast thread color indices (avoiding white-on-white default index 1 for 2-color imports)
+     * so imported 2-color, 3-color, and multi-color DST files render clearly on any canvas.
+     */
+    val highContrastImportIndices: List<Int> = listOf(4, 2, 5, 3, 7, 6, 0, 8, 9, 10, 11, 1)
+
+    fun importColorIndex(colorBlockIndex: Int): Int {
+        return highContrastImportIndices[colorBlockIndex.coerceAtLeast(0) % highContrastImportIndices.size]
+    }
 }

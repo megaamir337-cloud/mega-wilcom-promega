@@ -122,6 +122,10 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     private val redoStacks = mutableMapOf<String, ArrayDeque<DesignDocument>>()
     private var playbackJob: Job? = null
     private var nextDesignCounter = 2
+    private var viewportWidthPx: Float = 800f
+    private var viewportHeightPx: Float = 800f
+    private var lastBasePxPerMm: Float = 3.2f
+    private var hasAutoFittedFirstViewport = false
 
     private fun pushUndo(doc: DesignDocument) {
         val stack = undoStacks.getOrPut(doc.id) { ArrayDeque() }
@@ -242,22 +246,35 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateCursorMm(pt: PointMm) {
+        val cur = _uiState.value.cursorMm
+        if (abs(pt.x - cur.x) < 0.35f && abs(pt.y - cur.y) < 0.35f) return
         _uiState.update { it.copy(cursorMm = pt) }
+    }
+
+    fun onViewportMeasured(widthPx: Float, heightPx: Float, basePxPerMm: Float) {
+        if (widthPx <= 0f || heightPx <= 0f || basePxPerMm <= 0f) return
+        viewportWidthPx = widthPx
+        viewportHeightPx = heightPx
+        lastBasePxPerMm = basePxPerMm
+        if (!hasAutoFittedFirstViewport) {
+            hasAutoFittedFirstViewport = true
+            zoomToFit()
+        }
     }
 
     fun setZoomAndPan(zoom: Float, panMm: PointMm) {
         _uiState.update {
             it.copy(
-                zoom = zoom.coerceIn(0.35f, 8.0f),
+                zoom = zoom.coerceIn(0.05f, 25.0f),
                 panMm = panMm
             )
         }
     }
 
-    fun zoomIn() = setZoomAndPan(_uiState.value.zoom * 1.25f, _uiState.value.panMm)
-    fun zoomOut() = setZoomAndPan(_uiState.value.zoom / 1.25f, _uiState.value.panMm)
+    fun zoomIn() = setZoomAndPan(_uiState.value.zoom * 1.35f, _uiState.value.panMm)
+    fun zoomOut() = setZoomAndPan(_uiState.value.zoom / 1.35f, _uiState.value.panMm)
     fun zoom100() = setZoomAndPan(1.0f, PointMm(0f, 0f))
-    fun setZoomPercent(percent: Int) = setZoomAndPan(percent.coerceIn(35, 800) / 100f, _uiState.value.panMm)
+    fun setZoomPercent(percent: Int) = setZoomAndPan(percent.coerceIn(5, 2500) / 100f, _uiState.value.panMm)
 
     fun zoomToRect(
         p1Mm: PointMm,
@@ -266,28 +283,39 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         viewportHeightPx: Float,
         basePxPerMm: Float
     ) {
+        if (viewportWidthPx > 0f && viewportHeightPx > 0f && basePxPerMm > 0f) {
+            this.viewportWidthPx = viewportWidthPx
+            this.viewportHeightPx = viewportHeightPx
+            this.lastBasePxPerMm = basePxPerMm
+        }
         val boxW = abs(p2Mm.x - p1Mm.x)
         val boxH = abs(p2Mm.y - p1Mm.y)
         if (boxW < 2f || boxH < 2f || viewportWidthPx <= 0f || viewportHeightPx <= 0f || basePxPerMm <= 0f) {
-            // Single tap zoom in centered near tap
-            val z = (_uiState.value.zoom * 1.35f).coerceIn(0.35f, 8.0f)
+            val z = (_uiState.value.zoom * 1.55f).coerceIn(0.05f, 25.0f)
             setZoomAndPan(z, PointMm(-p1Mm.x, -p1Mm.y))
             return
         }
         val fitScalePx = min(viewportWidthPx * 0.85f / boxW, viewportHeightPx * 0.85f / boxH)
-        val targetZoom = (fitScalePx / basePxPerMm).coerceIn(0.35f, 8.0f)
+        val targetZoom = (fitScalePx / basePxPerMm).coerceIn(0.05f, 25.0f)
         val cx = (p1Mm.x + p2Mm.x) * 0.5f
         val cy = (p1Mm.y + p2Mm.y) * 0.5f
         setZoomAndPan(targetZoom, PointMm(-cx, -cy))
     }
 
-    fun zoomToFit() {
-        val hoop = ThreadCatalog.hoopById(_uiState.value.activeDoc.hoopId)
-        val b = _uiState.value.activeDoc.bounds
-        val targetW = max(b.width + 20f, hoop.widthMm)
-        val fitZoom = (140f / targetW).coerceIn(0.55f, 2.5f)
-        val cx = if (_uiState.value.activeDoc.objects.isEmpty()) 0f else b.centerX
-        val cy = if (_uiState.value.activeDoc.objects.isEmpty()) 0f else b.centerY
+    fun zoomToFit(docOverride: DesignDocument? = null) {
+        val doc = docOverride ?: _uiState.value.activeDoc
+        val hoop = ThreadCatalog.hoopById(doc.hoopId)
+        val b = doc.bounds
+        val hasObjs = doc.objects.any { it.visible && it.cachedStitches.isNotEmpty() }
+        val targetW = if (hasObjs) max(b.width * 1.15f, 24f) else max(hoop.widthMm, 60f)
+        val targetH = if (hasObjs) max(b.height * 1.15f, 24f) else max(hoop.heightMm, 60f)
+        val fitScalePx = min(
+            (viewportWidthPx * 0.84f) / targetW,
+            (viewportHeightPx * 0.82f) / targetH
+        )
+        val fitZoom = (fitScalePx / lastBasePxPerMm.coerceAtLeast(1f)).coerceIn(0.05f, 25.0f)
+        val cx = if (!hasObjs) 0f else b.centerX
+        val cy = if (!hasObjs) 0f else b.centerY
         setZoomAndPan(fitZoom, PointMm(-cx, -cy))
     }
 
@@ -1010,6 +1038,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 canRedo = false
             )
         }
+        zoomToFit(floral)
     }
 
     fun switchTab(index: Int) {
@@ -1023,6 +1052,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     canRedo = redoStacks[doc.id]?.isNotEmpty() == true
                 )
             }
+            zoomToFit(doc)
         }
     }
 
@@ -1068,6 +1098,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
+            zoomToFit(loaded)
         }
     }
 
@@ -1079,14 +1110,17 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         reductionPercent: Float,
         minStitchMm: Float,
         stripUnderlay: Boolean,
-        wholeDesign: Boolean
+        wholeDesign: Boolean,
+        targetColorIndex: Int? = null
     ) {
         val stateSnapshot = _uiState.value
         val doc = stateSnapshot.activeDoc
-        val targetIds = if (wholeDesign || stateSnapshot.selectedObjectIds.isEmpty()) {
-            doc.objects.filter { !it.locked }.map { it.id }.toSet()
-        } else {
-            stateSnapshot.selectedObjectIds
+        val targetIds = when {
+            targetColorIndex != null ->
+                doc.objects.filter { !it.locked && it.colorIndex == targetColorIndex }.map { it.id }.toSet()
+            wholeDesign || stateSnapshot.selectedObjectIds.isEmpty() ->
+                doc.objects.filter { !it.locked }.map { it.id }.toSet()
+            else -> stateSnapshot.selectedObjectIds
         }
         if (targetIds.isEmpty()) return
 
@@ -1102,14 +1136,212 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 val afterStitches = _uiState.value.activeDoc.totalStitches
                 val savedCount = (beforeStitches - afterStitches).coerceAtLeast(0)
                 val ar = _uiState.value.arabicUi
+                val colorName = targetColorIndex?.let { ci ->
+                    doc.palette.firstOrNull { it.index == ci }?.let { if (ar) it.nameAr else it.name }
+                }
                 _uiState.update {
                     it.copy(
                         statusMessage = if (ar) {
-                            "تم خف الكثافة: من $beforeStitches إلى $afterStitches غرزة (وفر $savedCount غرزة)"
+                            val prefix = if (colorName != null) "خف اللون ($colorName): " else "خف الكثافة: "
+                            "${prefix}من $beforeStitches إلى $afterStitches غرزة (وفر $savedCount)"
                         } else {
-                            "Density reduced: $beforeStitches -> $afterStitches stitches (saved $savedCount)"
+                            val prefix = if (colorName != null) "Thinned $colorName: " else "Density reduced: "
+                            "${prefix}$beforeStitches -> $afterStitches st (saved $savedCount)"
                         }
                     )
+                }
+            }
+        }
+    }
+
+    fun resizeDesignOrSelection(
+        scaleX: Float,
+        scaleY: Float,
+        wholeDesign: Boolean,
+        centerAtOrigin: Boolean = true
+    ) {
+        val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        viewModelScope.launch(Dispatchers.Default) {
+            val resized = StitchEngine.resizeDesignObjects(
+                doc = doc,
+                targetIds = targetIds,
+                sx = scaleX,
+                sy = scaleY,
+                centerAtOrigin = centerAtOrigin
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { resized }
+                val newBounds = _uiState.value.activeDoc.bounds
+                if (wholeDesign && centerAtOrigin) {
+                    zoomToFit(_uiState.value.activeDoc)
+                }
+                val ar = _uiState.value.arabicUi
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) {
+                            "تم تعديل الأبعاد: العرض %.1f × الطول %.1f مم".format(newBounds.width, newBounds.height)
+                        } else {
+                            "Resized: %.1f × %.1f mm".format(newBounds.width, newBounds.height)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun mergeColors(sourceColorIndices: Set<Int>, targetColorIndex: Int) {
+        val doc = _uiState.value.activeDoc
+        val ar = _uiState.value.arabicUi
+        updateActiveDoc { StitchEngine.mergeColorsInDoc(it, sourceColorIndices, targetColorIndex) }
+        val targetThread = doc.palette.firstOrNull { it.index == targetColorIndex }
+        val label = targetThread?.let { if (ar) it.nameAr else it.name } ?: "#${targetColorIndex + 1}"
+        _uiState.update {
+            it.copy(
+                activeColorIndex = targetColorIndex,
+                statusMessage = if (ar) "تم دمج الألوان المحددة في اللون ($label)" else "Merged colors into $label"
+            )
+        }
+    }
+
+    fun splitColorIntoSeparateColors(colorIndex: Int) {
+        val ar = _uiState.value.arabicUi
+        val beforeStops = _uiState.value.activeDoc.colorStops
+        updateActiveDoc { StitchEngine.splitColorInDoc(it, colorIndex, ar) }
+        val afterStops = _uiState.value.activeDoc.colorStops
+        _uiState.update {
+            it.copy(
+                statusMessage = if (afterStops > beforeStops) {
+                    if (ar) "تم فصل اللون إلى ألوان مستقلة ($afterStops لون)" else "Split into $afterStops distinct colors"
+                } else {
+                    if (ar) "اسحب مربعاً بأداة «تحديد جزء» لفصل قطعة معينة ثم غيّر لونها" else "Use Select Part to isolate a piece first, then change its color"
+                }
+            )
+        }
+    }
+
+    fun deleteColor(colorIndex: Int) {
+        val doc = _uiState.value.activeDoc
+        val ar = _uiState.value.arabicUi
+        val deletedStitches = doc.objects.filter { it.colorIndex == colorIndex && !it.locked }.sumOf { it.stitchCount }
+        updateActiveDoc { StitchEngine.deleteColorInDoc(it, colorIndex) }
+        val remainingIds = _uiState.value.activeDoc.objects.map { it.id }.toSet()
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = it.selectedObjectIds.filter { id -> id in remainingIds }.toSet(),
+                statusMessage = if (ar) "تم حذف اللون ($deletedStitches غرزة)" else "Deleted color ($deletedStitches st)"
+            )
+        }
+    }
+
+    fun changeColorGroup(oldColorIndex: Int, newColorIndex: Int) {
+        if (oldColorIndex == newColorIndex) return
+        val ar = _uiState.value.arabicUi
+        updateActiveDoc { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.colorIndex == oldColorIndex && !obj.locked) {
+                        obj.copy(
+                            colorIndex = newColorIndex,
+                            cachedStitches = obj.cachedStitches.map { it.copy(colorIndex = newColorIndex) }
+                        )
+                    } else obj
+                }
+            )
+        }
+        _uiState.update {
+            it.copy(
+                activeColorIndex = newColorIndex,
+                statusMessage = if (ar) "تم تغيير لون المجموعة" else "Updated group color"
+            )
+        }
+    }
+
+    fun addNewThreadColor(thread: ThreadColor, assignToSelection: Boolean = true) {
+        val currentDoc = _uiState.value.activeDoc
+        val existingMatch = currentDoc.palette.firstOrNull { it.argb == thread.argb && it.code == thread.code }
+        val targetIdx = if (existingMatch != null) {
+            existingMatch.index
+        } else {
+            val nextIdx = (currentDoc.palette.maxOfOrNull { it.index } ?: -1) + 1
+            updateActiveDoc(recordUndo = false) { doc ->
+                doc.copy(palette = doc.palette + thread.copy(index = nextIdx))
+            }
+            nextIdx
+        }
+        if (assignToSelection && _uiState.value.selectedObjectIds.isNotEmpty()) {
+            setActiveColor(targetIdx)
+        } else {
+            _uiState.update { it.copy(activeColorIndex = targetIdx) }
+        }
+        val ar = _uiState.value.arabicUi
+        _uiState.update {
+            it.copy(
+                statusMessage = if (ar) "تمت إضافة اللون (${thread.nameAr})" else "Added thread color (${thread.name})"
+            )
+        }
+    }
+
+    fun mergeWithDocument(
+        otherDoc: DesignDocument,
+        placement: StitchEngine.MergePlacement,
+        keepSeparateColors: Boolean
+    ) {
+        val baseDoc = _uiState.value.activeDoc
+        val ar = _uiState.value.arabicUi
+        viewModelScope.launch(Dispatchers.Default) {
+            val merged = StitchEngine.mergeDesigns(
+                baseDoc = baseDoc,
+                otherDoc = otherDoc,
+                placement = placement,
+                keepSeparateColors = keepSeparateColors
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { merged }
+                val updated = _uiState.value.activeDoc
+                zoomToFit(updated)
+                _uiState.update {
+                    it.copy(
+                        selectedObjectIds = emptySet(),
+                        statusMessage = if (ar) {
+                            "تم دمج «${otherDoc.name}» بنجاح (${updated.totalStitches} غرزة • ${updated.colorStops} ألوان)"
+                        } else {
+                            "Merged ${otherDoc.name} (${updated.totalStitches} st • ${updated.colorStops} colors)"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun mergeWithSavedDesign(
+        savedId: String,
+        placement: StitchEngine.MergePlacement,
+        keepSeparateColors: Boolean
+    ) {
+        viewModelScope.launch {
+            val loaded = repository.loadDesign(savedId) ?: return@launch
+            mergeWithDocument(loaded, placement, keepSeparateColors)
+        }
+    }
+
+    fun mergeWithImportedBytes(
+        fileName: String,
+        bytes: ByteArray,
+        placement: StitchEngine.MergePlacement,
+        keepSeparateColors: Boolean
+    ) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val otherDoc = parseDesignBytes(fileName, bytes)
+            withContext(Dispatchers.Main) {
+                if (otherDoc != null) {
+                    mergeWithDocument(otherDoc, placement, keepSeparateColors)
+                } else {
+                    val ar = _uiState.value.arabicUi
+                    _uiState.update {
+                        it.copy(statusMessage = if (ar) "تعذر قراءة الملف $fileName للدمج" else "Could not parse $fileName")
+                    }
                 }
             }
         }
@@ -1237,51 +1469,61 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         return DesignSerializer.toJson(_uiState.value.activeDoc).toByteArray(Charsets.UTF_8)
     }
 
-    fun importFileBytes(fileName: String, bytes: ByteArray) {
-        viewModelScope.launch(Dispatchers.Default) {
-            val lower = fileName.lowercase()
-            val importedDoc: DesignDocument? = when {
-                lower.endsWith(".dst") -> {
-                    val decodedParts = DstCodec.decodeDstParts(bytes)
-                    val objs = if (decodedParts.isNotEmpty()) {
-                        decodedParts.mapIndexed { idx, part ->
-                            StitchEngine.regenerate(
-                                EmbroideryObject(
-                                    id = UUID.randomUUID().toString(),
-                                    name = "DST جزء ${idx + 1}",
-                                    toolLabel = "Imported DST",
-                                    colorIndex = part.colorBlockIndex % ThreadCatalog.defaultPalette.size,
-                                    geometry = ObjectGeometry.RawStitchBlock(part.stitches),
-                                    params = StitchParams(stitchType = StitchType.RUN)
-                                )
+    private fun parseDesignBytes(fileName: String, bytes: ByteArray): DesignDocument? {
+        val lower = fileName.lowercase()
+        return when {
+            lower.endsWith(".dst") -> {
+                val decodedParts = DstCodec.decodeDstParts(bytes)
+                val rawObjs = if (decodedParts.isNotEmpty()) {
+                    decodedParts.mapIndexed { idx, part ->
+                        StitchEngine.regenerate(
+                            EmbroideryObject(
+                                id = UUID.randomUUID().toString(),
+                                name = "DST جزء ${idx + 1}",
+                                toolLabel = "Imported DST",
+                                colorIndex = ThreadCatalog.importColorIndex(part.colorBlockIndex),
+                                geometry = ObjectGeometry.RawStitchBlock(part.stitches),
+                                params = StitchParams(stitchType = StitchType.RUN)
                             )
-                        }
-                    } else {
-                        DstCodec.decodeDst(bytes).mapIndexed { idx, pts ->
-                            StitchEngine.regenerate(
-                                EmbroideryObject(
-                                    id = UUID.randomUUID().toString(),
-                                    name = "DST لون ${idx + 1}",
-                                    toolLabel = "Imported DST",
-                                    colorIndex = idx % ThreadCatalog.defaultPalette.size,
-                                    geometry = ObjectGeometry.RawStitchBlock(pts),
-                                    params = StitchParams(stitchType = StitchType.RUN)
-                                )
-                            )
-                        }
+                        )
                     }
-                    DesignDocument(
-                        id = UUID.randomUUID().toString(),
-                        name = fileName,
-                        objects = objs,
-                        palette = ThreadCatalog.defaultPalette
-                    )
+                } else {
+                    DstCodec.decodeDst(bytes).mapIndexed { idx, pts ->
+                        StitchEngine.regenerate(
+                            EmbroideryObject(
+                                id = UUID.randomUUID().toString(),
+                                name = "DST لون ${idx + 1}",
+                                toolLabel = "Imported DST",
+                                colorIndex = ThreadCatalog.importColorIndex(idx),
+                                geometry = ObjectGeometry.RawStitchBlock(pts),
+                                params = StitchParams(stitchType = StitchType.RUN)
+                            )
+                        )
+                    }
                 }
-                else -> {
-                    runCatching { DesignSerializer.fromJson(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+                val rawDoc = DesignDocument(
+                    id = UUID.randomUUID().toString(),
+                    name = fileName,
+                    objects = rawObjs,
+                    palette = ThreadCatalog.defaultPalette
+                )
+                // Center imported machine stitches neatly around hoop center (0, 0) if shifted
+                val b = rawDoc.bounds
+                if (rawObjs.isNotEmpty() && hypot(b.centerX, b.centerY) > 10f) {
+                    rawDoc.copy(objects = rawObjs.map { StitchEngine.translateObjectFast(it, -b.centerX, -b.centerY) })
+                } else {
+                    rawDoc
                 }
             }
+            else -> {
+                runCatching { DesignSerializer.fromJson(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+            }
+        }
+    }
 
+    fun importFileBytes(fileName: String, bytes: ByteArray) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val importedDoc = parseDesignBytes(fileName, bytes)
             withContext(Dispatchers.Main) {
                 if (importedDoc != null) {
                     _uiState.update { state ->
@@ -1290,12 +1532,13 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                             activeTabIndex = state.tabs.size,
                             selectedObjectIds = emptySet(),
                             statusMessage = if (state.arabicUi) {
-                                "تم استيراد $fileName (${importedDoc.totalStitches} غرزة)"
+                                "تم استيراد $fileName (${importedDoc.totalStitches} غرزة • ${importedDoc.colorStops} ألوان)"
                             } else {
-                                "Imported $fileName (${importedDoc.totalStitches} stitches)"
+                                "Imported $fileName (${importedDoc.totalStitches} st • ${importedDoc.colorStops} colors)"
                             }
                         )
                     }
+                    zoomToFit(importedDoc)
                 } else {
                     _uiState.update {
                         it.copy(

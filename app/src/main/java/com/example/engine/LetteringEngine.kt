@@ -66,9 +66,10 @@ object LetteringEngine {
         colorIndex: Int
     ): List<StitchPoint> {
         val text = shape.text.uppercase().ifBlank { "WILCOM" }
-        val h = shape.heightMm.coerceIn(4f, 60f)
-        val charW = h * 0.68f
-        val gap = shape.spacingMm.coerceIn(0.5f, 12f)
+        val h = shape.heightMm.coerceIn(3f, 80f)
+        val wScale = shape.widthScale.coerceIn(0.15f, 6.0f)
+        val charW = h * 0.68f * wScale
+        val gap = shape.spacingMm.coerceIn(0.25f, 16f)
         val stepX = charW + gap
         val totalW = text.length * charW + (text.length - 1).coerceAtLeast(0) * gap
 

@@ -22,9 +22,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,17 +51,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.DesignEntity
+import com.example.engine.StitchEngine
 import com.example.engine.ThreadCatalog
 import com.example.model.DesignDocument
 import com.example.model.LetteringCurve
 import com.example.model.LetteringFontStyle
+import com.example.model.RectMm
 import com.example.model.StartEndMode
 import com.example.model.StitchType
 import com.example.model.ThreadColor
 import com.example.ui.theme.StudioCobalt
+import com.example.ui.theme.StudioHoopRed
+import com.example.ui.theme.StudioSelectGreen
 import kotlin.math.roundToInt
 
 @Composable
@@ -484,35 +495,112 @@ fun ThinDensityDialog(
     hasSelection: Boolean,
     selectedStitchesCount: Int,
     arabicUi: Boolean,
-    onConfirm: (reductionPercent: Float, minStitchMm: Float, stripUnderlay: Boolean, wholeDesign: Boolean) -> Unit,
+    preselectedColorIndex: Int? = null,
+    onConfirm: (reductionPercent: Float, minStitchMm: Float, stripUnderlay: Boolean, wholeDesign: Boolean, targetColorIndex: Int?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val activeColors = remember(doc.objects, doc.palette) {
+        val colorMap = doc.palette.associateBy { it.index }
+        doc.objects.groupBy { it.colorIndex }.map { (idx, objs) ->
+            Triple(idx, colorMap[idx], objs.sumOf { it.stitchCount })
+        }
+    }
     var reductionPercent by remember { mutableFloatStateOf(20f) }
     var minStitchMm by remember { mutableFloatStateOf(0.55f) }
     var stripUnderlay by remember { mutableStateOf(true) }
-    var wholeDesign by remember { mutableStateOf(!hasSelection) }
+    // 0 = All Colors, 1 = Specific Color, 2 = Selected Object Only
+    var scopeMode by remember {
+        mutableIntStateOf(
+            when {
+                preselectedColorIndex != null -> 1
+                hasSelection -> 2
+                else -> 0
+            }
+        )
+    }
+    var chosenColorIndex by remember {
+        mutableIntStateOf(preselectedColorIndex ?: (activeColors.firstOrNull()?.first ?: 0))
+    }
 
-    val targetStitches = if (wholeDesign || !hasSelection) doc.totalStitches else selectedStitchesCount
+    val targetStitches = when (scopeMode) {
+        1 -> activeColors.firstOrNull { it.first == chosenColorIndex }?.third ?: 0
+        2 -> selectedStitchesCount
+        else -> doc.totalStitches
+    }
     val estAfter = (targetStitches * (1f - reductionPercent / 100f)).roundToInt().coerceAtLeast(1)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (arabicUi) "خف كثافة الغرز" else "Reduce Stitch Density") },
+        title = { Text(if (arabicUi) "خف كثافة الغرز (لون أو كل الألوان)" else "Reduce Stitch Density") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = if (arabicUi) {
-                        "تخفيف الغرز المتقاربة وزيادة المسافة بين السطور لتخفيف شد القماش وسرعة التشغيل."
+                        "تخفيف الغرز المتقاربة للون واحد محدد أو لكل ألوان التصميم معاً لتخفيف شد القماش."
                     } else {
-                        "Increases stitch spacing and removes tiny micro-stitches to make embroidery lighter and faster."
+                        "Thin dense stitches for one specific color or across all colors together."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (hasSelection) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ChoiceChip(if (arabicUi) "كامل التصميم" else "Whole Design", wholeDesign) { wholeDesign = true }
-                        ChoiceChip(if (arabicUi) "الكائن المحدد" else "Selected Only", !wholeDesign) { wholeDesign = false }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ChoiceChip(if (arabicUi) "كل الألوان" else "All Colors", scopeMode == 0) { scopeMode = 0 }
+                    if (activeColors.isNotEmpty()) {
+                        ChoiceChip(if (arabicUi) "لون محدد" else "One Color", scopeMode == 1) { scopeMode = 1 }
+                    }
+                    if (hasSelection) {
+                        ChoiceChip(if (arabicUi) "المحدد فقط" else "Selected", scopeMode == 2) { scopeMode = 2 }
+                    }
+                }
+                if (scopeMode == 1 && activeColors.isNotEmpty()) {
+                    Text(
+                        text = if (arabicUi) "اختر اللون المراد خفه:" else "Pick Color to Thin:",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        activeColors.forEach { (idx, thread, stCount) ->
+                            val selected = chosenColorIndex == idx
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) StudioCobalt else MaterialTheme.colorScheme.outline,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { chosenColorIndex = idx },
+                                color = if (selected) StudioCobalt.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(Color(thread?.argb ?: 0xFF1D4ED8))
+                                            .border(1.dp, Color.Black.copy(alpha = 0.4f), RoundedCornerShape(3.dp))
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "${if (arabicUi) (thread?.nameAr ?: "لون ${idx + 1}") else (thread?.name ?: "Color ${idx + 1}")} ($stCount)",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 Text(
@@ -533,7 +621,7 @@ fun ThinDensityDialog(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
-                    androidx.compose.material3.Switch(checked = stripUnderlay, onCheckedChange = { stripUnderlay = it })
+                    Switch(checked = stripUnderlay, onCheckedChange = { stripUnderlay = it })
                 }
 
                 InfoLine(
@@ -543,7 +631,18 @@ fun ThinDensityDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(reductionPercent, minStitchMm, stripUnderlay, wholeDesign); onDismiss() }) {
+            Button(
+                onClick = {
+                    onConfirm(
+                        reductionPercent,
+                        minStitchMm,
+                        stripUnderlay,
+                        scopeMode == 0,
+                        if (scopeMode == 1) chosenColorIndex else null
+                    )
+                    onDismiss()
+                }
+            ) {
                 Text(if (arabicUi) "تطبيق الخف" else "Apply Reduction")
             }
         },
@@ -665,24 +764,29 @@ fun ZoomPresetsDialog(
     onResetCenter: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var draftPercent by remember { mutableFloatStateOf((currentZoom * 100f).coerceIn(35f, 800f)) }
+    var draftPercent by remember { mutableFloatStateOf((currentZoom * 100f).coerceIn(5f, 2500f)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (arabicUi) "التحكم في الزوم والتقريب" else "Zoom Level & View") },
+        title = { Text(if (arabicUi) "التحكم السلس في الزوم (5% - 2500%)" else "Smooth Deep Zoom (5% – 2500%)") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "${if (arabicUi) "نسبة الزوم" else "Zoom"}: ${draftPercent.roundToInt()}%",
+                    text = "${if (arabicUi) "نسبة التكبير / التصغير" else "Zoom"}: ${draftPercent.roundToInt()}%",
                     style = MaterialTheme.typography.titleSmall
                 )
                 Slider(
                     value = draftPercent,
                     onValueChange = { draftPercent = it },
-                    valueRange = 35f..600f
+                    valueRange = 5f..2500f
+                )
+                Text(
+                    text = if (arabicUi) "تصغير جداً ↔ تكبير جداً:" else "Zoom Out ↔ Deep Zoom In:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(50, 75, 100, 150, 200, 300, 400).forEach { pct ->
+                    listOf(5, 10, 25, 50, 100, 150, 250, 500, 1000, 1800, 2500).forEach { pct ->
                         ChoiceChip("$pct%", draftPercent.roundToInt() == pct) {
                             draftPercent = pct.toFloat()
                             onSelectPercent(pct)
@@ -695,7 +799,7 @@ fun ZoomPresetsDialog(
                         onClick = { onZoomFit(); onDismiss() },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(if (arabicUi) "ملاءمة الشاشة" else "Zoom Fit")
+                        Text(if (arabicUi) "توسيط وملاءمة الشاشة" else "Fit & Center")
                     }
                     FilledTonalButton(
                         onClick = { onResetCenter(); onDismiss() },
@@ -713,6 +817,463 @@ fun ZoomPresetsDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(if (arabicUi) "إلغاء" else "Cancel") }
+        }
+    )
+}
+
+@Composable
+fun ResizeDesignDialog(
+    doc: DesignDocument,
+    hasSelection: Boolean,
+    selectedBounds: RectMm?,
+    arabicUi: Boolean,
+    onConfirm: (sx: Float, sy: Float, wholeDesign: Boolean, centerAtOrigin: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var wholeDesign by remember { mutableStateOf(!hasSelection) }
+    var lockAspect by remember { mutableStateOf(false) }
+    var centerAtOrigin by remember { mutableStateOf(true) }
+
+    val baseBounds = remember(doc.objects, selectedBounds, wholeDesign) {
+        if (!wholeDesign && selectedBounds != null && selectedBounds.width > 0f) selectedBounds else doc.bounds
+    }
+    val origW = baseBounds.width.coerceAtLeast(1f)
+    val origH = baseBounds.height.coerceAtLeast(1f)
+
+    var widthText by remember(wholeDesign, origW) { mutableStateOf("%.1f".format(origW)) }
+    var heightText by remember(wholeDesign, origH) { mutableStateOf("%.1f".format(origH)) }
+
+    val parsedW = widthText.toFloatOrNull()?.coerceIn(1f, 600f) ?: origW
+    val parsedH = heightText.toFloatOrNull()?.coerceIn(1f, 600f) ?: origH
+    val pctW = ((parsedW / origW) * 100f).roundToInt()
+    val pctH = ((parsedH / origH) * 100f).roundToInt()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "تصغير أو تكبير الطول والعرض" else "Resize Width & Height") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (hasSelection) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChoiceChip(if (arabicUi) "كامل التصميم" else "Whole Design", wholeDesign) { wholeDesign = true }
+                        ChoiceChip(if (arabicUi) "المحدد فقط" else "Selected Only", !wholeDesign) { wholeDesign = false }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "قفل التناسب (معاً) أو حر (كل واحد لوحده)" else "Lock Aspect Ratio",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = lockAspect, onCheckedChange = { lockAspect = it })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = widthText,
+                        onValueChange = { v ->
+                            widthText = v
+                            if (lockAspect) {
+                                val nw = v.toFloatOrNull()
+                                if (nw != null && nw > 0f) {
+                                    heightText = "%.1f".format(origH * (nw / origW))
+                                }
+                            }
+                        },
+                        label = { Text(if (arabicUi) "العرض (مم) $pctW%" else "Width mm ($pctW%)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { v ->
+                            heightText = v
+                            if (lockAspect) {
+                                val nh = v.toFloatOrNull()
+                                if (nh != null && nh > 0f) {
+                                    widthText = "%.1f".format(origW * (nh / origH))
+                                }
+                            }
+                        },
+                        label = { Text(if (arabicUi) "الطول (مم) $pctH%" else "Height mm ($pctH%)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Text(
+                    text = if (arabicUi) "تعديل سريع للطول أو العرض أو الكل:" else "Quick Width / Height / Uniform Presets:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ChoiceChip(if (arabicUi) "عرض -20%" else "W -20%", false) {
+                        widthText = "%.1f".format(parsedW * 0.8f)
+                        if (lockAspect) heightText = "%.1f".format(parsedH * 0.8f)
+                    }
+                    ChoiceChip(if (arabicUi) "عرض +25%" else "W +25%", false) {
+                        widthText = "%.1f".format(parsedW * 1.25f)
+                        if (lockAspect) heightText = "%.1f".format(parsedH * 1.25f)
+                    }
+                    ChoiceChip(if (arabicUi) "طول -20%" else "H -20%", false) {
+                        heightText = "%.1f".format(parsedH * 0.8f)
+                        if (lockAspect) widthText = "%.1f".format(parsedW * 0.8f)
+                    }
+                    ChoiceChip(if (arabicUi) "طول +25%" else "H +25%", false) {
+                        heightText = "%.1f".format(parsedH * 1.25f)
+                        if (lockAspect) widthText = "%.1f".format(parsedW * 1.25f)
+                    }
+                }
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(50, 75, 90, 115, 135, 150, 200).forEach { pct ->
+                        ChoiceChip("$pct%", false) {
+                            widthText = "%.1f".format(origW * pct / 100f)
+                            heightText = "%.1f".format(origH * pct / 100f)
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "توسيط في منتصف الشاشة" else "Center in Hoop",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = centerAtOrigin, onCheckedChange = { centerAtOrigin = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val sx = (parsedW / origW).coerceIn(0.08f, 12f)
+                    val sy = (parsedH / origH).coerceIn(0.08f, 12f)
+                    onConfirm(sx, sy, wholeDesign, centerAtOrigin)
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("confirm_resize_button")
+            ) {
+                Text(if (arabicUi) "تطبيق الحجم" else "Apply Resize")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إلغاء" else "Cancel") }
+        }
+    )
+}
+
+@Composable
+fun ColorManagerDialog(
+    doc: DesignDocument,
+    arabicUi: Boolean,
+    onMergeColors: (Set<Int>, Int) -> Unit,
+    onSplitColor: (Int) -> Unit,
+    onDeleteColor: (Int) -> Unit,
+    onThinColor: (Int) -> Unit,
+    onThinAllColors: () -> Unit,
+    onAddThread: (ThreadColor) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colorMap = remember(doc.palette) { doc.palette.associateBy { it.index } }
+    val groups = remember(doc.objects) {
+        doc.objects.groupBy { it.colorIndex }.map { (idx, objs) ->
+            Triple(idx, objs.size, objs.sumOf { it.stitchCount })
+        }
+    }
+    var checkedForMerge by remember(doc.objects) { mutableStateOf(setOf<Int>()) }
+    var showAddSwatchRow by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "إدارة الألوان (دمج / فصل / حذف / خف)" else "Color Manager") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 450.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilledTonalButton(
+                        onClick = { showAddSwatchRow = !showAddSwatchRow },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (arabicUi) "إضافة لون" else "Add Color", fontSize = 11.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = { onDismiss(); onThinAllColors() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (arabicUi) "خف كل الألوان" else "Thin All Colors", fontSize = 11.sp)
+                    }
+                }
+
+                if (showAddSwatchRow) {
+                    Text(
+                        text = if (arabicUi) "اختر خيطاً لإضافته للتصميم:" else "Tap a thread color to add:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ThreadCatalog.extendedChart.forEach { t ->
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(t.argb))
+                                    .border(1.dp, Color.Black.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        onAddThread(t)
+                                        showAddSwatchRow = false
+                                    }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                if (groups.isEmpty()) {
+                    Text(
+                        text = if (arabicUi) "لا توجد ألوان غرز في التصميم حالياً." else "No active colors in design yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = if (arabicUi) "الألوان الظاهرة (${groups.size}) — حدد لونين للدمج أو تحكم بكل لون:" else "Active Colors (${groups.size}):",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    groups.forEach { (idx, objCount, stitchCount) ->
+                        val thread = colorMap[idx]
+                        val isChecked = idx in checkedForMerge
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isChecked) StudioCobalt.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { c ->
+                                            checkedForMerge = if (c) checkedForMerge + idx else checkedForMerge - idx
+                                        }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color(thread?.argb ?: 0xFF1D4ED8))
+                                            .border(1.dp, Color.Black.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (arabicUi) (thread?.nameAr ?: "لون ${idx + 1}") else (thread?.name ?: "Color ${idx + 1}"),
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Text(
+                                            text = if (arabicUi) "$objCount جزء • $stitchCount غرزة" else "$objCount parts • $stitchCount st",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    FilledTonalButton(
+                                        onClick = { onSplitColor(idx) },
+                                        modifier = Modifier.weight(1f).height(32.dp)
+                                    ) {
+                                        Text(if (arabicUi) "فصل" else "Split", fontSize = 11.sp)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { onDismiss(); onThinColor(idx) },
+                                        modifier = Modifier.weight(1f).height(32.dp)
+                                    ) {
+                                        Text(if (arabicUi) "خف" else "Thin", fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        onClick = { onDeleteColor(idx) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
+                                        modifier = Modifier.weight(1f).height(32.dp)
+                                    ) {
+                                        Text(if (arabicUi) "حذف" else "Delete", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (checkedForMerge.size >= 2) {
+                        val targetIdx = checkedForMerge.first()
+                        val targetName = colorMap[targetIdx]?.let { if (arabicUi) it.nameAr else it.name } ?: "#${targetIdx + 1}"
+                        Button(
+                            onClick = {
+                                onMergeColors(checkedForMerge, targetIdx)
+                                checkedForMerge = emptySet()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("merge_selected_colors_btn")
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (arabicUi) "دمج (${checkedForMerge.size}) ألوان في $targetName" else "Merge ${checkedForMerge.size} Colors into $targetName"
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إغلاق" else "Close") }
+        }
+    )
+}
+
+@Composable
+fun MergeDesignsDialog(
+    tabs: List<DesignDocument>,
+    activeTabIndex: Int,
+    savedDesigns: List<DesignEntity>,
+    arabicUi: Boolean,
+    onMergeTab: (tabIndex: Int, placement: StitchEngine.MergePlacement, keepSeparateColors: Boolean) -> Unit,
+    onMergeSaved: (savedId: String, placement: StitchEngine.MergePlacement, keepSeparateColors: Boolean) -> Unit,
+    onMergeTemplate: (templateKey: String, placement: StitchEngine.MergePlacement, keepSeparateColors: Boolean) -> Unit,
+    onPickFileToMerge: (placement: StitchEngine.MergePlacement, keepSeparateColors: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var placement by remember { mutableStateOf(StitchEngine.MergePlacement.SIDE_BY_SIDE_HORIZONTAL) }
+    var keepSeparateColors by remember { mutableStateOf(true) }
+    val otherTabs = remember(tabs, activeTabIndex) {
+        tabs.mapIndexedNotNull { idx, d -> if (idx != activeTabIndex && d.objects.isNotEmpty()) idx to d else null }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "دمج تصميمين بسلاسة" else "Merge Two Designs Smoothly") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (arabicUi) "موضع التصميم الثاني بالنسبة للحالي:" else "Placement relative to current design:",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ChoiceChip(
+                        if (arabicUi) "بجوار بعض (أفقي)" else "Side by Side",
+                        placement == StitchEngine.MergePlacement.SIDE_BY_SIDE_HORIZONTAL
+                    ) { placement = StitchEngine.MergePlacement.SIDE_BY_SIDE_HORIZONTAL }
+                    ChoiceChip(
+                        if (arabicUi) "فوق وتحت (عمودي)" else "Stacked",
+                        placement == StitchEngine.MergePlacement.STACKED_VERTICAL
+                    ) { placement = StitchEngine.MergePlacement.STACKED_VERTICAL }
+                    ChoiceChip(
+                        if (arabicUi) "في المنتصف (تراكب)" else "Center Overlay",
+                        placement == StitchEngine.MergePlacement.CENTER_OVERLAY
+                    ) { placement = StitchEngine.MergePlacement.CENTER_OVERLAY }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "الحفاظ على ألوان كل تصميم منفصلة" else "Keep both designs' colors distinct",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = keepSeparateColors, onCheckedChange = { keepSeparateColors = it })
+                }
+
+                HorizontalDivider()
+
+                Button(
+                    onClick = { onPickFileToMerge(placement, keepSeparateColors); onDismiss() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (arabicUi) "اختيار ملف (.DST / .EMB) ودمجه فوراً" else "Pick .DST / .EMB File & Merge")
+                }
+
+                if (otherTabs.isNotEmpty()) {
+                    Text(if (arabicUi) "دمج مع تبويب مفتوح:" else "Merge an Open Tab:", style = MaterialTheme.typography.labelMedium)
+                    otherTabs.forEach { (idx, doc) ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onMergeTab(idx, placement, keepSeparateColors); onDismiss() },
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(doc.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (arabicUi) "${doc.totalStitches} غرزة • ${doc.colorStops} ألوان" else "${doc.totalStitches} st",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioCobalt
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(if (arabicUi) "دمج مع قالب جاهز:" else "Merge Built-in Design:", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilledTonalButton(
+                        onClick = { onMergeTemplate("floral", placement, keepSeparateColors); onDismiss() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (arabicUi) "قالب الوردة" else "Floral Motif")
+                    }
+                    FilledTonalButton(
+                        onClick = { onMergeTemplate("crest", placement, keepSeparateColors); onDismiss() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (arabicUi) "شعار ويلكم" else "Wilcom Crest")
+                    }
+                }
+
+                if (savedDesigns.isNotEmpty()) {
+                    Text(if (arabicUi) "دمج من التصاميم المحفوظة:" else "Merge Saved Design:", style = MaterialTheme.typography.labelMedium)
+                    savedDesigns.forEach { item ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onMergeSaved(item.id, placement, keepSeparateColors); onDismiss() },
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(item.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = if (arabicUi) "${item.totalStitches} غرزة" else "${item.totalStitches} st",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إغلاق" else "Close") }
         }
     )
 }

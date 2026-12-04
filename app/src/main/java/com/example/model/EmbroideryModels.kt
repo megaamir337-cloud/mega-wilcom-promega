@@ -139,7 +139,8 @@ sealed class ObjectGeometry {
         val fontStyle: LetteringFontStyle,
         val curve: LetteringCurve,
         val arcRadiusMm: Float,
-        val rotationDeg: Float = 0f
+        val rotationDeg: Float = 0f,
+        val widthScale: Float = 1.0f
     ) : ObjectGeometry()
 
     data class RawStitchBlock(val stitches: List<PointMm>) : ObjectGeometry()

@@ -581,7 +581,7 @@ object StitchEngine {
             is ObjectGeometry.OpenShape -> boundsOfPoints(g.points)
             is ObjectGeometry.ColumnPairs -> boundsOfPoints(g.railA + g.railB)
             is ObjectGeometry.LetteringShape -> {
-                val w = (g.text.length.coerceAtLeast(1) * g.heightMm * 0.72f)
+                val w = (g.text.length.coerceAtLeast(1) * g.heightMm * 0.72f * g.widthScale)
                 RectMm(g.center.x - w * 0.5f, g.center.y - g.heightMm * 0.5f, g.center.x + w * 0.5f, g.center.y + g.heightMm * 0.5f)
             }
             is ObjectGeometry.RawStitchBlock -> boundsOfPoints(g.stitches)
@@ -610,10 +610,17 @@ object StitchEngine {
                 railA = geometry.railA.map(::scalePt),
                 railB = geometry.railB.map(::scalePt)
             )
-            is ObjectGeometry.LetteringShape -> geometry.copy(
-                center = scalePt(geometry.center),
-                heightMm = (geometry.heightMm * abs(sy)).coerceIn(4f, 80f)
-            )
+            is ObjectGeometry.LetteringShape -> {
+                val safeSx = abs(sx).coerceAtLeast(0.08f)
+                val safeSy = abs(sy).coerceAtLeast(0.08f)
+                geometry.copy(
+                    center = scalePt(geometry.center),
+                    heightMm = (geometry.heightMm * safeSy).coerceIn(2.5f, 120f),
+                    spacingMm = (geometry.spacingMm * safeSx).coerceIn(0.25f, 20f),
+                    arcRadiusMm = (geometry.arcRadiusMm * ((safeSx + safeSy) * 0.5f)).coerceIn(15f, 300f),
+                    widthScale = (geometry.widthScale * (safeSx / safeSy)).coerceIn(0.15f, 6.0f)
+                )
+            }
             is ObjectGeometry.RawStitchBlock -> geometry.copy(stitches = geometry.stitches.map(::scalePt))
         }
     }
@@ -1168,5 +1175,270 @@ object StitchEngine {
             remainingObjects = remainingObjs,
             isolatedPart = isolatedObj
         )
+    }
+
+    enum class MergePlacement {
+        CENTER_OVERLAY,
+        SIDE_BY_SIDE_HORIZONTAL,
+        STACKED_VERTICAL
+    }
+
+    /**
+     * Scales target objects (or entire design if [targetIds] is empty) by independent [sx] and [sy] factors
+     * around the combined bounding center, optionally centering the result at (0, 0).
+     */
+    fun resizeDesignObjects(
+        doc: com.example.model.DesignDocument,
+        targetIds: Set<String>,
+        sx: Float,
+        sy: Float,
+        centerAtOrigin: Boolean = false
+    ): com.example.model.DesignDocument {
+        val safeSx = sx.coerceIn(0.08f, 12f)
+        val safeSy = sy.coerceIn(0.08f, 12f)
+        val resizeAll = targetIds.isEmpty()
+        val affected = doc.objects.filter { !it.locked && (resizeAll || it.id in targetIds) }
+        if (affected.isEmpty()) return doc
+
+        val affectedPts = affected.flatMap { it.cachedStitches.map { s -> PointMm(s.x, s.y) } }
+        val pivot = if (affectedPts.isNotEmpty()) {
+            boundsOfPoints(affectedPts).center
+        } else {
+            doc.bounds.center
+        }
+
+        val scaledObjs = doc.objects.map { obj ->
+            if (!obj.locked && (resizeAll || obj.id in targetIds)) {
+                val scaledGeom = scaleGeometry(obj.geometry, safeSx, safeSy, pivot)
+                val scaledEntry = obj.entryPoint?.let {
+                    PointMm(pivot.x + (it.x - pivot.x) * safeSx, pivot.y + (it.y - pivot.y) * safeSy)
+                }
+                val scaledExit = obj.exitPoint?.let {
+                    PointMm(pivot.x + (it.x - pivot.x) * safeSx, pivot.y + (it.y - pivot.y) * safeSy)
+                }
+                if (obj.geometry is ObjectGeometry.RawStitchBlock) {
+                    val shiftedStitches = obj.cachedStitches.map { st ->
+                        st.copy(
+                            x = pivot.x + (st.x - pivot.x) * safeSx,
+                            y = pivot.y + (st.y - pivot.y) * safeSy
+                        )
+                    }
+                    obj.copy(
+                        geometry = scaledGeom,
+                        entryPoint = scaledEntry,
+                        exitPoint = scaledExit,
+                        cachedStitches = shiftedStitches
+                    )
+                } else {
+                    regenerate(obj.copy(geometry = scaledGeom, entryPoint = scaledEntry, exitPoint = scaledExit))
+                }
+            } else {
+                obj
+            }
+        }
+
+        val updatedDoc = doc.copy(objects = scaledObjs)
+        val finalDoc = if (centerAtOrigin && updatedDoc.objects.isNotEmpty()) {
+            val b = updatedDoc.bounds
+            updatedDoc.copy(objects = updatedDoc.objects.map { translateObjectFast(it, -b.centerX, -b.centerY) })
+        } else {
+            updatedDoc
+        }
+        return syncStartEndAnchors(finalDoc)
+    }
+
+    /**
+     * Merges all objects with color in [sourceColorIndices] into [targetColorIndex].
+     */
+    fun mergeColorsInDoc(
+        doc: com.example.model.DesignDocument,
+        sourceColorIndices: Set<Int>,
+        targetColorIndex: Int
+    ): com.example.model.DesignDocument {
+        if (sourceColorIndices.isEmpty()) return doc
+        val updatedObjs = doc.objects.map { obj ->
+            if (obj.colorIndex in sourceColorIndices && obj.colorIndex != targetColorIndex) {
+                obj.copy(
+                    colorIndex = targetColorIndex,
+                    cachedStitches = obj.cachedStitches.map { it.copy(colorIndex = targetColorIndex) }
+                )
+            } else obj
+        }
+        return syncStartEndAnchors(doc.copy(objects = updatedObjs))
+    }
+
+    /**
+     * Splits objects matching [colorIndex] into distinct, high-contrast color stops.
+     * If a single object has jump-separated motifs, breaks it apart first so each motif gets its own color.
+     */
+    fun splitColorInDoc(
+        doc: com.example.model.DesignDocument,
+        colorIndex: Int,
+        arabicUi: Boolean = true
+    ): com.example.model.DesignDocument {
+        val matching = doc.objects.filter { it.colorIndex == colorIndex && !it.locked }
+        if (matching.isEmpty()) return doc
+
+        val expanded = mutableListOf<EmbroideryObject>()
+        for (obj in doc.objects) {
+            if (obj.colorIndex == colorIndex && !obj.locked) {
+                val parts = splitObjectIntoJumpParts(obj, jumpGapMm = 4.5f, arabicUi = arabicUi)
+                expanded.addAll(parts)
+            } else {
+                expanded.add(obj)
+            }
+        }
+
+        val usedIndices = doc.objects.map { it.colorIndex }.toMutableSet()
+        var nextCandidateOffset = 0
+        var palette = doc.palette.ifEmpty { ThreadCatalog.defaultPalette }
+
+        fun nextDistinctColorIndex(keepFirst: Boolean): Int {
+            if (keepFirst) return colorIndex
+            val unusedExisting = palette.firstOrNull { it.index !in usedIndices && it.index != 1 }
+                ?: palette.firstOrNull { it.index !in usedIndices }
+            if (unusedExisting != null) {
+                usedIndices.add(unusedExisting.index)
+                return unusedExisting.index
+            }
+            val nextIdx = (palette.maxOfOrNull { it.index } ?: -1) + 1
+            val chartColor = ThreadCatalog.extendedChart[nextCandidateOffset % ThreadCatalog.extendedChart.size]
+            nextCandidateOffset++
+            palette = palette + chartColor.copy(index = nextIdx)
+            usedIndices.add(nextIdx)
+            return nextIdx
+        }
+
+        var firstSeen = true
+        val recolored = expanded.map { obj ->
+            if (obj.colorIndex == colorIndex && !obj.locked) {
+                val targetColor = nextDistinctColorIndex(firstSeen)
+                firstSeen = false
+                obj.copy(
+                    colorIndex = targetColor,
+                    cachedStitches = obj.cachedStitches.map { it.copy(colorIndex = targetColor) }
+                )
+            } else obj
+        }
+        return syncStartEndAnchors(doc.copy(objects = recolored, palette = palette))
+    }
+
+    /**
+     * Deletes all unlocked objects assigned to [colorIndex] and keeps Start/End synced.
+     */
+    fun deleteColorInDoc(
+        doc: com.example.model.DesignDocument,
+        colorIndex: Int
+    ): com.example.model.DesignDocument {
+        val remaining = doc.objects.filterNot { it.colorIndex == colorIndex && !it.locked }
+        return syncStartEndAnchors(doc.copy(objects = remaining))
+    }
+
+    /**
+     * Smoothly merges [otherDoc] into [baseDoc] with optional side-by-side or overlay layout,
+     * preserving colors without collisions and recentering the combined artwork.
+     */
+    fun mergeDesigns(
+        baseDoc: com.example.model.DesignDocument,
+        otherDoc: com.example.model.DesignDocument,
+        placement: MergePlacement = MergePlacement.SIDE_BY_SIDE_HORIZONTAL,
+        keepSeparateColors: Boolean = true,
+        gapMm: Float = 8f
+    ): com.example.model.DesignDocument {
+        if (otherDoc.objects.isEmpty()) return baseDoc
+        val basePalette = baseDoc.palette.ifEmpty { ThreadCatalog.defaultPalette }.toMutableList()
+        val otherPaletteMap = otherDoc.palette.associateBy { it.index }
+        val baseUsedColors = baseDoc.objects.map { it.colorIndex }.toMutableSet()
+
+        val colorRemap = mutableMapOf<Int, Int>()
+        for (obj in otherDoc.objects) {
+            val origIdx = obj.colorIndex
+            if (origIdx in colorRemap) continue
+            val srcThread = otherPaletteMap[origIdx]
+            val targetIdx = if (!keepSeparateColors && origIdx !in baseUsedColors) {
+                baseUsedColors.add(origIdx)
+                origIdx
+            } else if (!keepSeparateColors && srcThread != null) {
+                val match = basePalette.firstOrNull { it.argb == srcThread.argb }
+                if (match != null) {
+                    baseUsedColors.add(match.index)
+                    match.index
+                } else {
+                    val unused = basePalette.firstOrNull { it.index !in baseUsedColors && it.index != 1 }
+                        ?: basePalette.firstOrNull { it.index !in baseUsedColors }
+                    if (unused != null) {
+                        baseUsedColors.add(unused.index)
+                        unused.index
+                    } else {
+                        val nextIdx = (basePalette.maxOfOrNull { it.index } ?: -1) + 1
+                        basePalette.add(srcThread.copy(index = nextIdx))
+                        baseUsedColors.add(nextIdx)
+                        nextIdx
+                    }
+                }
+            } else {
+                // Keep colors separate from base design's active colors where possible
+                val matchingUnused = if (srcThread != null) {
+                    basePalette.firstOrNull { it.argb == srcThread.argb && it.index !in baseUsedColors }
+                } else null
+                if (matchingUnused != null) {
+                    baseUsedColors.add(matchingUnused.index)
+                    matchingUnused.index
+                } else if (origIdx !in baseUsedColors && basePalette.any { it.index == origIdx }) {
+                    baseUsedColors.add(origIdx)
+                    origIdx
+                } else {
+                    val nextUnused = basePalette.firstOrNull { it.index !in baseUsedColors && it.index != 1 }
+                    if (nextUnused != null && srcThread == null) {
+                        baseUsedColors.add(nextUnused.index)
+                        nextUnused.index
+                    } else {
+                        val nextIdx = (basePalette.maxOfOrNull { it.index } ?: -1) + 1
+                        val fallback = ThreadCatalog.defaultPalette[origIdx % ThreadCatalog.defaultPalette.size]
+                        basePalette.add((srcThread ?: fallback).copy(index = nextIdx))
+                        baseUsedColors.add(nextIdx)
+                        nextIdx
+                    }
+                }
+            }
+            colorRemap[origIdx] = targetIdx
+        }
+
+        val b1 = baseDoc.bounds
+        val b2 = otherDoc.bounds
+        val (dxOther, dyOther) = if (baseDoc.objects.isEmpty()) {
+            -b2.centerX to -b2.centerY
+        } else {
+            when (placement) {
+                MergePlacement.CENTER_OVERLAY -> (b1.centerX - b2.centerX) to (b1.centerY - b2.centerY)
+                MergePlacement.SIDE_BY_SIDE_HORIZONTAL -> ((b1.right + gapMm - b2.left)) to (b1.centerY - b2.centerY)
+                MergePlacement.STACKED_VERTICAL -> (b1.centerX - b2.centerX) to ((b1.bottom + gapMm - b2.top))
+            }
+        }
+
+        val mergedOtherObjs = otherDoc.objects.mapIndexed { idx, obj ->
+            val newColor = colorRemap[obj.colorIndex] ?: obj.colorIndex
+            val shifted = translateObjectFast(obj, dxOther, dyOther)
+            shifted.copy(
+                id = "${obj.id}_m_${idx}_${System.nanoTime()}",
+                colorIndex = newColor,
+                cachedStitches = shifted.cachedStitches.map { it.copy(colorIndex = newColor) }
+            )
+        }
+
+        val combined = baseDoc.copy(
+            objects = baseDoc.objects + mergedOtherObjs,
+            palette = basePalette,
+            isDirty = true
+        )
+        // Recenter the whole merged composition nicely around (0, 0)
+        val combinedBounds = combined.bounds
+        val centered = if (combined.objects.isNotEmpty()) {
+            combined.copy(
+                objects = combined.objects.map { translateObjectFast(it, -combinedBounds.centerX, -combinedBounds.centerY) }
+            )
+        } else combined
+
+        return syncStartEndAnchors(centered)
     }
 }

@@ -41,11 +41,15 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.engine.SampleDesigns
+import com.example.engine.StitchEngine
 import com.example.model.CanvasFabric
 import com.example.model.MachineFormat
+import com.example.model.RectMm
 import com.example.model.ToolMode
 import com.example.ui.components.BackdropActionDialog
 import com.example.ui.components.BottomPaletteAndStatusBar
+import com.example.ui.components.ColorManagerDialog
 import com.example.ui.components.ColorObjectListDocker
 import com.example.ui.components.DocumentTabsBar
 import com.example.ui.components.EmbroideryCanvasViewport
@@ -53,9 +57,11 @@ import com.example.ui.components.FabricAssistantDialog
 import com.example.ui.components.HoopSelectionDialog
 import com.example.ui.components.LeftDigitizingToolbox
 import com.example.ui.components.LetteringDialog
+import com.example.ui.components.MergeDesignsDialog
 import com.example.ui.components.MonogramDialog
 import com.example.ui.components.ObjectPropertiesDocker
 import com.example.ui.components.ProductionWorksheetDialog
+import com.example.ui.components.ResizeDesignDialog
 import com.example.ui.components.SavedDesignsDialog
 import com.example.ui.components.SplitDesignDialog
 import com.example.ui.components.StandardAndViewToolbar
@@ -90,6 +96,12 @@ fun WilcomStudioScreen(
     var showSplitDesignDialog by remember { mutableStateOf(false) }
     var showStartEndDialog by remember { mutableStateOf(false) }
     var showZoomDialog by remember { mutableStateOf(false) }
+    var showResizeDialog by remember { mutableStateOf(false) }
+    var showColorManagerDialog by remember { mutableStateOf(false) }
+    var showMergeDialog by remember { mutableStateOf(false) }
+    var thinPreselectedColorIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingMergePlacement by remember { mutableStateOf(StitchEngine.MergePlacement.SIDE_BY_SIDE_HORIZONTAL) }
+    var pendingMergeKeepColors by remember { mutableStateOf(true) }
     var pendingBackdropBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pendingExportKind by remember { mutableStateOf("dst") }
 
@@ -172,6 +184,29 @@ fun WilcomStudioScreen(
         }
     }
 
+    // Import & Merge .DST / .EMB.JSON Launcher
+    val mergeImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val name = withContext(Dispatchers.IO) {
+                var result = "SecondDesign.dst"
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) result = c.getString(idx)
+                }
+                result
+            }
+            val bytes = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+            if (bytes != null) {
+                viewModel.mergeWithImportedBytes(name, bytes, pendingMergePlacement, pendingMergeKeepColors)
+            }
+        }
+    }
+
     // Zero-permission Photo Picker for Backdrop / Auto-Digitize
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -246,8 +281,14 @@ fun WilcomStudioScreen(
                 onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
                 onBreakApartParts = { viewModel.breakApartIntoParts() },
                 onConvertStitchType = { st -> viewModel.updateSelectedStitchParams { it.copy(stitchType = st) } },
-                onShowThinDensityDialog = { showThinDensityDialog = true },
+                onShowThinDensityDialog = {
+                    thinPreselectedColorIndex = null
+                    showThinDensityDialog = true
+                },
                 onShowSplitDesignDialog = { showSplitDesignDialog = true },
+                onShowResizeDialog = { showResizeDialog = true },
+                onShowColorManagerDialog = { showColorManagerDialog = true },
+                onShowMergeDialog = { showMergeDialog = true },
                 onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() },
                 onShowStartEndDialog = { showStartEndDialog = true },
                 onMirrorH = { viewModel.mirrorSelected(horizontal = true) },
@@ -297,8 +338,14 @@ fun WilcomStudioScreen(
                 onShowZoomDialog = { showZoomDialog = true },
                 onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
                 onBreakApartParts = { viewModel.breakApartIntoParts() },
-                onShowThinDensityDialog = { showThinDensityDialog = true },
+                onShowThinDensityDialog = {
+                    thinPreselectedColorIndex = null
+                    showThinDensityDialog = true
+                },
                 onShowSplitDesignDialog = { showSplitDesignDialog = true },
+                onShowResizeDialog = { showResizeDialog = true },
+                onShowColorManagerDialog = { showColorManagerDialog = true },
+                onShowMergeDialog = { showMergeDialog = true },
                 onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() }
             )
             HorizontalDivider()
@@ -351,6 +398,9 @@ fun WilcomStudioScreen(
                             onZoomBox = { p1, p2, wPx, hPx, baseScale ->
                                 viewModel.zoomToRect(p1, p2, wPx, hPx, baseScale)
                             },
+                            onViewportMeasured = { wPx, hPx, baseScale ->
+                                viewModel.onViewportMeasured(wPx, hPx, baseScale)
+                            },
                             onSelectPartBox = { p1, p2 ->
                                 viewModel.selectOrIsolatePartInRect(p1, p2)
                             },
@@ -377,6 +427,13 @@ fun WilcomStudioScreen(
                                         onToggleByColor = {
                                             viewModel.updateDockers { it.copy(colorListByColor = !it.colorListByColor) }
                                         },
+                                        onSplitColor = { ci -> viewModel.splitColorIntoSeparateColors(ci) },
+                                        onThinColor = { ci ->
+                                            thinPreselectedColorIndex = ci
+                                            showThinDensityDialog = true
+                                        },
+                                        onDeleteColor = { ci -> viewModel.deleteColor(ci) },
+                                        onOpenColorManager = { showColorManagerDialog = true },
                                         onClose = { viewModel.updateDockers { it.copy(colorObjectList = false) } }
                                     )
                                 }
@@ -389,7 +446,10 @@ fun WilcomStudioScreen(
                                         onMirrorV = { viewModel.mirrorSelected(false) },
                                         onRotate90 = { viewModel.rotateSelected(90f) },
                                         onCenterToHoop = { viewModel.alignSelectedToHoop() },
-                                        onOpenThinDensityDialog = { showThinDensityDialog = true },
+                                        onOpenThinDensityDialog = {
+                                            thinPreselectedColorIndex = null
+                                            showThinDensityDialog = true
+                                        },
                                         onClose = { viewModel.updateDockers { it.copy(objectProperties = false) } }
                                     )
                                 }
@@ -409,6 +469,13 @@ fun WilcomStudioScreen(
                                 onToggleByColor = {
                                     viewModel.updateDockers { it.copy(colorListByColor = !it.colorListByColor) }
                                 },
+                                onSplitColor = { ci -> viewModel.splitColorIntoSeparateColors(ci) },
+                                onThinColor = { ci ->
+                                    thinPreselectedColorIndex = ci
+                                    showThinDensityDialog = true
+                                },
+                                onDeleteColor = { ci -> viewModel.deleteColor(ci) },
+                                onOpenColorManager = { showColorManagerDialog = true },
                                 onClose = { viewModel.updateDockers { it.copy(colorObjectList = false) } }
                             )
                         }
@@ -421,7 +488,10 @@ fun WilcomStudioScreen(
                                 onMirrorV = { viewModel.mirrorSelected(false) },
                                 onRotate90 = { viewModel.rotateSelected(90f) },
                                 onCenterToHoop = { viewModel.alignSelectedToHoop() },
-                                onOpenThinDensityDialog = { showThinDensityDialog = true },
+                                onOpenThinDensityDialog = {
+                                    thinPreselectedColorIndex = null
+                                    showThinDensityDialog = true
+                                },
                                 onClose = { viewModel.updateDockers { it.copy(objectProperties = false) } }
                             )
                         }
@@ -445,7 +515,9 @@ fun WilcomStudioScreen(
                 onScrubSlowRedraw = { viewModel.scrubSlowRedraw(it) },
                 onChangeSlowRedrawSpeed = { viewModel.setSlowRedrawSpeed(it) },
                 onOpenZoomDialog = { showZoomDialog = true },
-                onOpenStartEndDialog = { showStartEndDialog = true }
+                onOpenStartEndDialog = { showStartEndDialog = true },
+                onOpenColorManager = { showColorManagerDialog = true },
+                onOpenResizeDialog = { showResizeDialog = true }
             )
         }
     }
@@ -529,10 +601,89 @@ fun WilcomStudioScreen(
             hasSelection = state.selectedObjectIds.isNotEmpty(),
             selectedStitchesCount = selStitches,
             arabicUi = state.arabicUi,
-            onConfirm = { pct, minMm, strip, whole ->
-                viewModel.thinDensity(pct, minMm, strip, whole)
+            preselectedColorIndex = thinPreselectedColorIndex,
+            onConfirm = { pct, minMm, strip, whole, targetColor ->
+                viewModel.thinDensity(pct, minMm, strip, whole, targetColor)
             },
-            onDismiss = { showThinDensityDialog = false }
+            onDismiss = {
+                thinPreselectedColorIndex = null
+                showThinDensityDialog = false
+            }
+        )
+    }
+
+    if (showResizeDialog) {
+        val selectedObjs = state.activeDoc.objects.filter { it.id in state.selectedObjectIds }
+        val selBounds = if (selectedObjs.isNotEmpty()) {
+            val allPts = selectedObjs.flatMap { it.cachedStitches }
+            if (allPts.isNotEmpty()) {
+                RectMm(
+                    left = allPts.minOf { it.x },
+                    top = allPts.minOf { it.y },
+                    right = allPts.maxOf { it.x },
+                    bottom = allPts.maxOf { it.y }
+                )
+            } else null
+        } else null
+        ResizeDesignDialog(
+            doc = state.activeDoc,
+            hasSelection = selectedObjs.isNotEmpty(),
+            selectedBounds = selBounds,
+            arabicUi = state.arabicUi,
+            onConfirm = { sx, sy, wholeDesign, centerAtOrigin ->
+                viewModel.resizeDesignOrSelection(sx, sy, wholeDesign, centerAtOrigin)
+            },
+            onDismiss = { showResizeDialog = false }
+        )
+    }
+
+    if (showColorManagerDialog) {
+        ColorManagerDialog(
+            doc = state.activeDoc,
+            arabicUi = state.arabicUi,
+            onMergeColors = { srcSet, targetIdx -> viewModel.mergeColors(srcSet, targetIdx) },
+            onSplitColor = { ci -> viewModel.splitColorIntoSeparateColors(ci) },
+            onDeleteColor = { ci -> viewModel.deleteColor(ci) },
+            onThinColor = { ci ->
+                thinPreselectedColorIndex = ci
+                showThinDensityDialog = true
+            },
+            onThinAllColors = {
+                thinPreselectedColorIndex = null
+                showThinDensityDialog = true
+            },
+            onAddThread = { thread -> viewModel.addNewThreadColor(thread, assignToSelection = false) },
+            onDismiss = { showColorManagerDialog = false }
+        )
+    }
+
+    if (showMergeDialog) {
+        MergeDesignsDialog(
+            tabs = state.tabs,
+            activeTabIndex = state.activeTabIndex,
+            savedDesigns = savedDesigns,
+            arabicUi = state.arabicUi,
+            onMergeTab = { tabIdx, placement, keepColors ->
+                state.tabs.getOrNull(tabIdx)?.let { other ->
+                    viewModel.mergeWithDocument(other, placement, keepColors)
+                }
+            },
+            onMergeSaved = { savedId, placement, keepColors ->
+                viewModel.mergeWithSavedDesign(savedId, placement, keepColors)
+            },
+            onMergeTemplate = { key, placement, keepColors ->
+                val tmpl = when (key) {
+                    "floral" -> SampleDesigns.createFloralMotifTemplate()
+                    else -> SampleDesigns.createWilcomCrestDesign()
+                }
+                viewModel.mergeWithDocument(tmpl, placement, keepColors)
+            },
+            onPickFileToMerge = { placement, keepColors ->
+                pendingMergePlacement = placement
+                pendingMergeKeepColors = keepColors
+                mergeImportLauncher.launch(arrayOf("*/*"))
+            },
+            onDismiss = { showMergeDialog = false }
         )
     }
 

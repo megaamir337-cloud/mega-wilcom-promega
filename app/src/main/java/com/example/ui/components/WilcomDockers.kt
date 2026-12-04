@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CenterFocusStrong
@@ -29,7 +30,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -79,6 +79,10 @@ fun ColorObjectListDocker(
     onToggleLocked: (String) -> Unit,
     onMoveSequence: (String, Int) -> Unit,
     onToggleByColor: () -> Unit,
+    onSplitColor: (Int) -> Unit = {},
+    onThinColor: (Int) -> Unit = {},
+    onDeleteColor: (Int) -> Unit = {},
+    onOpenColorManager: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -147,36 +151,93 @@ fun ColorObjectListDocker(
                 }
             } else if (state.dockers.colorListByColor) {
                 val grouped = doc.objects.groupBy { it.colorIndex }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenColorManager)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    color = StudioCobalt.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = if (ar) "فتح مدير الألوان (دمج / إضافة / خف)" else "Open Color Manager (Merge / Add / Thin)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StudioCobalt,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
+                HorizontalDivider()
                 LazyColumn(modifier = Modifier.weight(1f)) {
                     grouped.forEach { (colorIdx, objs) ->
                         val thread = colorMap[colorIdx]
                         item(key = "color_$colorIdx") {
                             val totalStitches = objs.sumOf { it.stitchCount }
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onSelectObject(objs.first().id) }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(thread?.argb ?: 0xFF1D4ED8))
-                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${thread?.code ?: ""} ${if (ar) (thread?.nameAr ?: "لون $colorIdx") else (thread?.name ?: "Color $colorIdx")}",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color(thread?.argb ?: 0xFF1D4ED8))
+                                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
                                     )
-                                    Text(
-                                        text = if (ar) "${objs.size} كائن • $totalStitches غرزة" else "${objs.size} objects • $totalStitches st",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${thread?.code ?: ""} ${if (ar) (thread?.nameAr ?: "لون ${colorIdx + 1}") else (thread?.name ?: "Color ${colorIdx + 1}")}",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Text(
+                                            text = if (ar) "${objs.size} كائن • $totalStitches غرزة" else "${objs.size} objects • $totalStitches st",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onSplitColor(colorIdx) },
+                                        color = MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            text = if (ar) "فصل" else "Split",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onThinColor(colorIdx) },
+                                        color = MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            text = if (ar) "خف اللون" else "Thin",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onDeleteColor(colorIdx) },
+                                        color = Color(0xFFDC2626).copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = if (ar) "حذف" else "Delete",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFDC2626),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
                             HorizontalDivider()
@@ -553,7 +614,7 @@ private fun TransformPropertiesTab(
             Text(if (ar) "رأسي" else "Flip V", fontSize = 11.sp)
         }
         FilledTonalButton(onClick = onRotate90, modifier = Modifier.weight(1f)) {
-            Icon(Icons.Default.RotateRight, contentDescription = if (ar) "تدوير 90" else "Rotate 90", modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = if (ar) "تدوير 90" else "Rotate 90", modifier = Modifier.size(16.dp))
         }
     }
     FilledTonalButton(onClick = onCenterToHoop, modifier = Modifier.fillMaxWidth()) {

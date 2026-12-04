@@ -222,4 +222,95 @@ class StitchEngineAndDstTest {
         assertEquals(newLastAfterMove.x, afterMove.effectiveEndPoint!!.x, 0.01f)
         assertEquals(newLastAfterMove.y, afterMove.effectiveEndPoint!!.y, 0.01f)
     }
+
+    @Test
+    fun resizeDesignScalesWidthAndHeightIndependentlyAndCenters() {
+        val doc = SampleDesigns.createWilcomCrestDesign()
+        val before = doc.bounds
+        val resized = StitchEngine.resizeDesignObjects(
+            doc = doc,
+            targetIds = emptySet(),
+            sx = 0.5f,
+            sy = 1.5f,
+            centerAtOrigin = true
+        )
+        val after = resized.bounds
+        assertEquals(before.width * 0.5f, after.width, 3.0f)
+        assertEquals(before.height * 1.5f, after.height, 3.0f)
+        assertEquals(0f, after.centerX, 0.5f)
+        assertEquals(0f, after.centerY, 0.5f)
+    }
+
+    @Test
+    fun colorMergeSplitDeleteAndSingleColorThinWorkCleanly() {
+        val doc = SampleDesigns.createWilcomCrestDesign()
+        val distinctColors = doc.objects.map { it.colorIndex }.distinct()
+        assertTrue("Sample crest needs >= 2 distinct colors", distinctColors.size >= 2)
+        val c1 = distinctColors[0]
+        val c2 = distinctColors[1]
+
+        // Thin only color c1 and verify c2 stitch count stays identical
+        val c2Before = doc.objects.filter { it.colorIndex == c2 }.sumOf { it.stitchCount }
+        val c1Before = doc.objects.filter { it.colorIndex == c1 }.sumOf { it.stitchCount }
+        val thinnedOnlyC1 = doc.copy(
+            objects = doc.objects.map { obj ->
+                if (obj.colorIndex == c1) {
+                    StitchEngine.thinObjectDensity(obj, reductionPercent = 40f, minStitchMm = 0.6f, stripUnderlayIfAggressive = true)
+                } else obj
+            }
+        )
+        val c2After = thinnedOnlyC1.objects.filter { it.colorIndex == c2 }.sumOf { it.stitchCount }
+        val c1After = thinnedOnlyC1.objects.filter { it.colorIndex == c1 }.sumOf { it.stitchCount }
+        assertEquals(c2Before, c2After)
+        assertTrue("Target color $c1 should have fewer stitches ($c1After < $c1Before)", c1After < c1Before)
+
+        // Merge c1 and c2 into c1
+        val merged = StitchEngine.mergeColorsInDoc(doc, setOf(c1, c2), targetColorIndex = c1)
+        assertTrue("Color $c2 should be merged into $c1", merged.objects.none { it.colorIndex == c2 })
+
+        // Delete color c1 while keeping Start/End synced
+        val anchored = StitchEngine.applyStartEndAtLastStitch(doc)
+        val deleted = StitchEngine.deleteColorInDoc(anchored, c1)
+        assertTrue("Deleted color $c1 should have 0 objects left", deleted.objects.none { it.colorIndex == c1 })
+        val expectedLast = deleted.objects.last().cachedStitches.last()
+        assertEquals(expectedLast.x, deleted.effectiveEndPoint!!.x, 0.01f)
+        assertEquals(expectedLast.y, deleted.effectiveEndPoint!!.y, 0.01f)
+
+        // Split a multi-island object of one color into distinct colors
+        val p1 = listOf(PointMm(-15f, 0f), PointMm(-12f, 0f), PointMm(-10f, 0f))
+        val p2 = listOf(PointMm(15f, 0f), PointMm(18f, 0f), PointMm(20f, 0f))
+        val twoIslandObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "split_col_test",
+                name = "Two Islands",
+                toolLabel = "DST",
+                colorIndex = 4,
+                geometry = ObjectGeometry.RawStitchBlock(p1 + p2),
+                params = StitchParams(stitchType = StitchType.RUN)
+            )
+        )
+        val singleColorDoc = doc.copy(objects = listOf(twoIslandObj))
+        val splitColorsDoc = StitchEngine.splitColorInDoc(singleColorDoc, colorIndex = 4, arabicUi = true)
+        assertTrue("Splitting multi-island color should create >= 2 color stops", splitColorsDoc.colorStops >= 2)
+    }
+
+    @Test
+    fun mergeTwoDesignsCombinesStitchesKeepsDistinctColorsAndCenters() {
+        val d1 = SampleDesigns.createWilcomCrestDesign()
+        val d2 = SampleDesigns.createFloralMotifTemplate()
+        val combined = StitchEngine.mergeDesigns(
+            baseDoc = d1,
+            otherDoc = d2,
+            placement = StitchEngine.MergePlacement.SIDE_BY_SIDE_HORIZONTAL,
+            keepSeparateColors = true
+        )
+        assertEquals(d1.totalStitches + d2.totalStitches, combined.totalStitches)
+        assertTrue(
+            "Combined distinct colors (${combined.colorStops}) should be >= base (${d1.colorStops})",
+            combined.colorStops >= d1.colorStops
+        )
+        val b = combined.bounds
+        assertEquals(0f, b.centerX, 0.5f)
+        assertEquals(0f, b.centerY, 0.5f)
+    }
 }

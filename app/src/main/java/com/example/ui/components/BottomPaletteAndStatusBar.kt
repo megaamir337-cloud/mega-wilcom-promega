@@ -58,7 +58,9 @@ fun BottomPaletteAndStatusBar(
     onScrubSlowRedraw: (Int) -> Unit,
     onChangeSlowRedrawSpeed: (Int) -> Unit,
     onOpenZoomDialog: () -> Unit = {},
-    onOpenStartEndDialog: () -> Unit = {}
+    onOpenStartEndDialog: () -> Unit = {},
+    onOpenColorManager: () -> Unit = {},
+    onOpenResizeDialog: () -> Unit = {}
 ) {
     val doc = state.activeDoc
     val ar = state.arabicUi
@@ -179,6 +181,21 @@ fun BottomPaletteAndStatusBar(
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Add Thread Color", modifier = Modifier.size(16.dp))
             }
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable(onClick = onOpenColorManager)
+                    .testTag("palette_color_manager_pill"),
+                color = MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Text(
+                    text = if (ar) "إدارة الألوان" else "Colors",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioCobalt,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                )
+            }
         }
 
         // Wilcom Status Bar + Docker Quick Toggles
@@ -197,7 +214,20 @@ fun BottomPaletteAndStatusBar(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 StatusCell(if (ar) "س:%.1f ص:%.1f".format(state.cursorMm.x, state.cursorMm.y) else "X:%.1f Y:%.1f".format(state.cursorMm.x, state.cursorMm.y))
-                StatusCell(if (ar) "ع:%.1f×إ:%.1f مم".format(bounds.width, bounds.height) else "W:%.1f×H:%.1f mm".format(bounds.width, bounds.height))
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onOpenResizeDialog)
+                        .testTag("status_size_pill"),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = if (ar) "ع:%.1f×ط:%.1f مم".format(bounds.width, bounds.height) else "W:%.1f×H:%.1f mm".format(bounds.width, bounds.height),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
                 StatusCell(if (ar) "غرز: ${doc.totalStitches}" else "Stitches: ${doc.totalStitches}")
                 StatusCell(if (ar) "ألوان: ${doc.colorStops}" else "Colors: ${doc.colorStops}")
                 Surface(
