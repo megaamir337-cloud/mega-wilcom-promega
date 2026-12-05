@@ -84,6 +84,7 @@ import com.example.model.RectMm
 import com.example.model.StartEndMode
 import com.example.model.StitchKind
 import com.example.model.StitchPoint
+import com.example.model.StitchType
 import com.example.model.ToolMode
 import com.example.ui.WilcomUiState
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -200,6 +201,7 @@ fun EmbroideryCanvasViewport(
     onBreakApartParts: () -> Unit = {},
     onToggleKeepLastStitch: () -> Unit = {},
     onPickCustomStartPoint: (PointMm) -> Unit = {},
+    onTrimCanvasTap: (PointMm, Boolean) -> Unit = { _, _ -> },
     onDeselectAll: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -280,9 +282,9 @@ fun EmbroideryCanvasViewport(
     val threadMap = remember(doc.palette) {
         doc.palette.associateBy { it.index }
     }
-    val slowFrameInfo = remember(doc.objects, state.slowRedraw.active, state.slowRedraw.currentStitchIndex) {
+    val slowFrameInfo = remember(doc.objects, doc.trimOnColorChange, state.slowRedraw.active, state.slowRedraw.currentStitchIndex) {
         if (!state.slowRedraw.active) null
-        else computeSlowRedrawFrameInfo(doc.objects, state.slowRedraw.currentStitchIndex)
+        else computeSlowRedrawFrameInfo(doc.objects, state.slowRedraw.currentStitchIndex, doc.trimOnColorChange)
     }
     val cachedPaths = remember(doc.objects) {
         doc.objects.associate { obj -> obj.id to buildRenderPaths(obj.cachedStitches) }
@@ -419,6 +421,12 @@ fun EmbroideryCanvasViewport(
                                         }
                                         ToolMode.SET_MACHINE_START -> {
                                             onPickCustomStartPoint(mm)
+                                        }
+                                        ToolMode.ADD_TRIM -> {
+                                            onTrimCanvasTap(mm, true)
+                                        }
+                                        ToolMode.REMOVE_TRIM -> {
+                                            onTrimCanvasTap(mm, false)
                                         }
                                         else -> Unit
                                     }
@@ -700,6 +708,7 @@ fun EmbroideryCanvasViewport(
                             limitIndex = state.slowRedraw.currentStitchIndex,
                             trueView = effectiveTrueView,
                             arabicUi = state.arabicUi,
+                            trimOnColorChange = doc.trimOnColorChange,
                             textMeasurer = textMeasurer,
                             pxPerMm = pxPerMm,
                             originX = cx,
@@ -709,6 +718,10 @@ fun EmbroideryCanvasViewport(
                         )
                     } else {
                         var seqCounter = 0
+                        var prevVisibleObj: EmbroideryObject? = null
+                        val showTrimMarkers = effectiveConnectors ||
+                            state.activeTool == ToolMode.ADD_TRIM ||
+                            state.activeTool == ToolMode.REMOVE_TRIM
                         for (obj in doc.objects) {
                             if (!obj.visible) continue
                             seqCounter++
@@ -733,6 +746,35 @@ fun EmbroideryCanvasViewport(
                                 originY = cy,
                                 mmToPx = ::mmToPx
                             )
+                            if (showTrimMarkers && !isGestureStreaming) {
+                                val prevPt = prevVisibleObj?.cachedStitches?.lastOrNull()
+                                val curEntry = obj.cachedStitches.firstOrNull()
+                                val isColorSwitch = prevVisibleObj != null && prevVisibleObj!!.colorIndex != obj.colorIndex
+                                val hasBoundaryTrim = prevPt != null && curEntry != null &&
+                                    (obj.trimBeforeEntry || (isColorSwitch && doc.trimOnColorChange))
+                                if (hasBoundaryTrim) {
+                                    val pos = mmToPx(PointMm(prevPt!!.x, prevPt.y))
+                                    drawTrimScissorsBadge(
+                                        pos = pos,
+                                        label = null,
+                                        highlighted = state.activeTool == ToolMode.REMOVE_TRIM,
+                                        textMeasurer = textMeasurer
+                                    )
+                                }
+                                for (st in obj.cachedStitches) {
+                                    if (st.kind == StitchKind.TRIM) {
+                                        drawTrimScissorsBadge(
+                                            pos = mmToPx(PointMm(st.x, st.y)),
+                                            label = null,
+                                            highlighted = state.activeTool == ToolMode.REMOVE_TRIM,
+                                            textMeasurer = textMeasurer
+                                        )
+                                    }
+                                }
+                            }
+                            if (obj.cachedStitches.isNotEmpty()) {
+                                prevVisibleObj = obj
+                            }
                         }
                     }
 
@@ -1171,6 +1213,47 @@ fun EmbroideryCanvasViewport(
                             }
                         }
                     }
+                } else if (state.activeTool == ToolMode.ADD_TRIM || state.activeTool == ToolMode.REMOVE_TRIM) {
+                    val ar = state.arabicUi
+                    val isAdd = state.activeTool == ToolMode.ADD_TRIM
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .testTag("trim_tool_floating_bar"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isAdd) Icons.Default.ContentCut else Icons.Default.Delete,
+                                contentDescription = null,
+                                tint = if (isAdd) StudioAmber else StudioHoopRed,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isAdd) {
+                                    if (ar) "اضغط على أي مكان بالرسمة لإضافة مقص (✂)" else "Tap design location to add TRIM (✂)"
+                                } else {
+                                    if (ar) "اضغط على أي علامة مقص (✂) لحذفها" else "Tap any TRIM marker (✂) to remove it"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isAdd) StudioAmber else StudioHoopRed,
+                                modifier = Modifier.padding(end = 10.dp)
+                            )
+                            FilledTonalButton(
+                                onClick = onCancelDraft,
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text(if (ar) "إنهاء" else "Done", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1303,10 +1386,16 @@ private fun DrawScope.drawEmbroideryObjectCached(
         } else {
             paths.stitchPath
         }
+        val isChenille = obj.params.stitchType == StitchType.CHENILLE_MOSS || obj.params.stitchType == StitchType.CHENILLE_CHAIN
+        val baseThreadMm = when (obj.params.stitchType) {
+            StitchType.CHENILLE_MOSS -> 0.68f
+            StitchType.CHENILLE_CHAIN -> 0.56f
+            else -> 0.38f
+        }
         val threadMm = if (zoomClarity) {
-            (0.22f).coerceIn(1.25f / pxPerMm, 3.4f / pxPerMm)
+            (if (isChenille) 0.34f else 0.22f).coerceIn(1.25f / pxPerMm, 4.5f / pxPerMm)
         } else {
-            (0.38f).coerceIn(1.35f / pxPerMm, 6.0f / pxPerMm)
+            baseThreadMm.coerceIn(1.35f / pxPerMm, 7.5f / pxPerMm)
         }
         val threadLuma = 0.299f * color.red + 0.587f * color.green + 0.114f * color.blue
         val needsContrastHalo = (!fabricIsDark && threadLuma > 0.78f) || (fabricIsDark && threadLuma < 0.22f)
@@ -1645,7 +1734,8 @@ private data class SlowRedrawFrameInfo(
 
 private fun computeSlowRedrawFrameInfo(
     objects: List<EmbroideryObject>,
-    limitIndex: Int
+    limitIndex: Int,
+    trimOnColorChange: Boolean = true
 ): SlowRedrawFrameInfo? {
     val visible = objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
     if (visible.isEmpty()) return null
@@ -1659,10 +1749,7 @@ private fun computeSlowRedrawFrameInfo(
         val stitches = obj.cachedStitches
         val firstPt = stitches.firstOrNull()?.let { PointMm(it.x, it.y) }
         val isColorChange = prevObj != null && prevObj.colorIndex != obj.colorIndex
-        val jumpDist = if (prevExit != null && firstPt != null) {
-            hypot(firstPt.x - prevExit.x, firstPt.y - prevExit.y)
-        } else 0f
-        val hasEntryTrim = prevObj != null && (isColorChange || obj.trimBeforeEntry || jumpDist >= 2.0f)
+        val hasEntryTrim = prevObj != null && (obj.trimBeforeEntry || (isColorChange && trimOnColorChange))
 
         val nextConsumed = consumed + stitches.size
         if (limitIndex <= nextConsumed || obj === visible.last()) {
@@ -1741,6 +1828,7 @@ private fun DrawScope.drawSlowRedrawStitches(
     limitIndex: Int,
     trueView: Boolean,
     arabicUi: Boolean,
+    trimOnColorChange: Boolean = true,
     textMeasurer: TextMeasurer,
     pxPerMm: Float,
     originX: Float,
@@ -1763,15 +1851,16 @@ private fun DrawScope.drawSlowRedrawStitches(
         val sliceCount = min(stitches.size, limitIndex - consumed)
         val sub = stitches.subList(0, sliceCount)
 
-        // Show Scissors Trim & Jump Transfer arrow whenever switching colors or crossing a trimmed jump boundary
+        // Show Scissors Trim & Jump Transfer arrow whenever switching colors with trim or crossing a trimmed boundary
         val pExit = prevExitMm
         val pPrev = prevObj
         val firstPt = stitches.firstOrNull()?.let { PointMm(it.x, it.y) }
         if (pPrev != null && pExit != null && firstPt != null) {
             val isColorSwitch = pPrev.colorIndex != obj.colorIndex
             val jumpDist = hypot(firstPt.x - pExit.x, firstPt.y - pExit.y)
-            val hasTrim = isColorSwitch || obj.trimBeforeEntry || jumpDist >= 2.0f
-            if (hasTrim) {
+            val hasTrim = obj.trimBeforeEntry || (isColorSwitch && trimOnColorChange)
+            val hasTravel = hasTrim || isColorSwitch || jumpDist >= 2.0f
+            if (hasTravel) {
                 val pStart = mmToPx(pExit)
                 val pEnd = mmToPx(firstPt)
                 val justCrossed = sliceCount in 1..6
@@ -1799,12 +1888,14 @@ private fun DrawScope.drawSlowRedrawStitches(
                         strokeWidth = 2.2f
                     )
                 }
-                val label = when {
-                    justCrossed && isColorSwitch -> if (arabicUi) "✂ مقص وتغيير لون" else "✂ Trim & Color"
-                    justCrossed -> if (arabicUi) "✂ أخذ مقص وانتقال" else "✂ Trim & Move"
-                    else -> null
+                if (hasTrim) {
+                    val label = when {
+                        justCrossed && isColorSwitch -> if (arabicUi) "✂ مقص وتغيير لون" else "✂ Trim & Color"
+                        justCrossed -> if (arabicUi) "✂ أخذ مقص وانتقال" else "✂ Trim & Move"
+                        else -> null
+                    }
+                    drawTrimScissorsBadge(pStart, label = label, highlighted = justCrossed, textMeasurer = textMeasurer)
                 }
-                drawTrimScissorsBadge(pStart, label = label, highlighted = justCrossed, textMeasurer = textMeasurer)
             }
         }
 

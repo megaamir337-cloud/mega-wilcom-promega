@@ -507,6 +507,18 @@ private fun StitchPropertiesTab(
             )
         }
     }
+
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = if (ar) "تثبيت غرز الأمان (Tie-In / Tie-Off)" else "Lock Stitches (Tie-In / Tie-Off)",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = p.tieInOut,
+            onCheckedChange = { checked -> onUpdateParams { it.copy(tieInOut = checked) } }
+        )
+    }
 }
 
 @Composable

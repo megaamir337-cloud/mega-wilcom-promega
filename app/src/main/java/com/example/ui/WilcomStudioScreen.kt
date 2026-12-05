@@ -72,7 +72,9 @@ import com.example.ui.components.StandardAndViewToolbar
 import com.example.ui.components.StartEndDialog
 import com.example.ui.components.ThinDensityDialog
 import com.example.ui.components.ThreadChartPickerDialog
+import com.example.ui.components.TrimManagerDialog
 import com.example.ui.components.WilcomMenuBar
+import com.example.ui.components.WilcomProToolsDialog
 import com.example.ui.components.ZoomPresetsDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -107,6 +109,8 @@ fun WilcomStudioScreen(
     var showCleanStitchesDialog by remember { mutableStateOf(false) }
     var showLeadInJumpDialog by remember { mutableStateOf(false) }
     var showSpeedOptimizeDialog by remember { mutableStateOf(false) }
+    var showTrimManagerDialog by remember { mutableStateOf(false) }
+    var showWilcomProToolsDialog by remember { mutableStateOf(false) }
     var thinPreselectedColorIndex by remember { mutableStateOf<Int?>(null) }
     var pendingMergePlacement by remember { mutableStateOf(StitchEngine.MergePlacement.SIDE_BY_SIDE_HORIZONTAL) }
     var pendingMergeKeepColors by remember { mutableStateOf(true) }
@@ -308,6 +312,8 @@ fun WilcomStudioScreen(
                 onShowCleanStitchesDialog = { showCleanStitchesDialog = true },
                 onShowLeadInJumpDialog = { showLeadInJumpDialog = true },
                 onShowSpeedOptimizeDialog = { showSpeedOptimizeDialog = true },
+                onShowTrimManagerDialog = { showTrimManagerDialog = true },
+                onShowWilcomProToolsDialog = { showWilcomProToolsDialog = true },
                 onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() },
                 onShowStartEndDialog = { showStartEndDialog = true },
                 onMirrorH = { viewModel.mirrorSelected(horizontal = true) },
@@ -372,6 +378,8 @@ fun WilcomStudioScreen(
                 onShowCleanStitchesDialog = { showCleanStitchesDialog = true },
                 onShowLeadInJumpDialog = { showLeadInJumpDialog = true },
                 onShowSpeedOptimizeDialog = { showSpeedOptimizeDialog = true },
+                onShowTrimManagerDialog = { showTrimManagerDialog = true },
+                onShowWilcomProToolsDialog = { showWilcomProToolsDialog = true },
                 onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() }
             )
             HorizontalDivider()
@@ -434,6 +442,7 @@ fun WilcomStudioScreen(
                             onBreakApartParts = { viewModel.breakApartIntoParts() },
                             onToggleKeepLastStitch = { viewModel.toggleKeepStartEndAtLastStitch() },
                             onPickCustomStartPoint = { pt -> viewModel.setMachineStartAtCanvasPoint(pt) },
+                            onTrimCanvasTap = { pt, addMode -> viewModel.handleCanvasTrimTap(pt, addMode) },
                             onDeselectAll = { viewModel.deselectAll() }
                         )
 
@@ -793,6 +802,48 @@ fun WilcomStudioScreen(
                 viewModel.optimizeForMachineSpeed(wholeDesign, level, keepColorsSeparate)
             },
             onDismiss = { showSpeedOptimizeDialog = false }
+        )
+    }
+
+    if (showTrimManagerDialog) {
+        TrimManagerDialog(
+            doc = state.activeDoc,
+            hasSelection = state.selectedObjectIds.isNotEmpty(),
+            arabicUi = state.arabicUi,
+            onPickTapTrimPoint = { addMode -> viewModel.activateTrimTapTool(addMode) },
+            onAddTrimManual = { whole, includeColors -> viewModel.addTrimManual(whole, includeColors) },
+            onRemoveTrimManual = { whole, disableColors -> viewModel.removeTrimsManual(whole, disableColors) },
+            onApplyAutoTrimSettings = { onColor, jumpMm, shortMm ->
+                viewModel.applyAutoTrimSettings(onColor, jumpMm, shortMm)
+            },
+            onDismiss = { showTrimManagerDialog = false }
+        )
+    }
+
+    if (showWilcomProToolsDialog) {
+        WilcomProToolsDialog(
+            doc = state.activeDoc,
+            hasSelection = state.selectedObjectIds.isNotEmpty(),
+            arabicUi = state.arabicUi,
+            onObjectSelect = { viewModel.activateObjectSelectMode() },
+            onClosestJoin = { whole, keepColors -> viewModel.applyClosestJoin(whole, keepColors) },
+            onRemoveOverlaps = { whole -> viewModel.removeOverlaps(whole) },
+            onTieInOut = { whole, enable -> viewModel.applyTieInOut(whole, enable) },
+            onPullComp = { whole, compMm -> viewModel.applyPullCompensation(whole, compMm) },
+            onAutoUnderlay = { whole, enable -> viewModel.applyAutoUnderlay(whole, enable) },
+            onAutoFitHoop = { viewModel.autoFitDesignToHoop() },
+            onConnectPathsNoTrim = { whole, diffColors -> viewModel.connectPathsWithoutTrim(whole, diffColors) },
+            onRestorePathsWithTrim = { whole -> viewModel.restorePathsWithTrim(whole) },
+            onOffsetChainOutline = { whole, offMm ->
+                viewModel.addOffsetOutlineBorder(wholeDesign = whole, isSatinBorder = false, offsetMm = offMm)
+            },
+            onSatinBorder = { whole, offMm, widthMm ->
+                viewModel.addOffsetOutlineBorder(wholeDesign = whole, isSatinBorder = true, offsetMm = offMm, borderWidthMm = widthMm)
+            },
+            onQuickConvertStitch = { whole, preset, addChain ->
+                viewModel.quickConvertDesignStitch(wholeDesign = whole, preset = preset, addChainBorderOnMoss = addChain)
+            },
+            onDismiss = { showWilcomProToolsDialog = false }
         )
     }
 

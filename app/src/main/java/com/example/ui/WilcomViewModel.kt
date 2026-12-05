@@ -23,6 +23,7 @@ import com.example.model.MachineFormat
 import com.example.model.MachineStartDirection
 import com.example.model.ObjectGeometry
 import com.example.model.PointMm
+import com.example.model.QuickStitchPreset
 import com.example.model.RectMm
 import com.example.model.StartEndMode
 import com.example.model.StitchKind
@@ -361,7 +362,12 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     fun cancelDraft() {
         _uiState.update {
             it.copy(
-                activeTool = if (it.activeTool == ToolMode.SET_MACHINE_START) ToolMode.SELECT else it.activeTool,
+                activeTool = if (it.activeTool in listOf(
+                        ToolMode.SET_MACHINE_START,
+                        ToolMode.ADD_TRIM,
+                        ToolMode.REMOVE_TRIM
+                    )
+                ) ToolMode.SELECT else it.activeTool,
                 draftPoints = emptyList(),
                 draftColumnPairs = emptyList(),
                 pendingLeftPoint = null
@@ -1724,26 +1730,176 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun activateTrimTapTool(addMode: Boolean) {
+        val ar = _uiState.value.arabicUi
+        val tool = if (addMode) ToolMode.ADD_TRIM else ToolMode.REMOVE_TRIM
+        _uiState.update {
+            it.copy(
+                activeTool = tool,
+                view = it.view.copy(showConnectors = true),
+                statusMessage = if (addMode) {
+                    if (ar) "اضغط على أي غرزة أو نقطة انتقال بالرسمة لإضافة مقص (✂)"
+                    else "Tap anywhere on the design to insert a TRIM cut (✂)"
+                } else {
+                    if (ar) "اضغط على أي علامة مقص (✂) على الرسمة لحذفها"
+                    else "Tap any TRIM marker (✂) on the canvas to remove it"
+                }
+            )
+        }
+    }
+
+    fun handleCanvasTrimTap(pointMm: PointMm, addMode: Boolean) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        if (snapshot.activeDoc.objects.isEmpty()) {
+            selectTool(ToolMode.SELECT)
+            return
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            val res = StitchEngine.applyTrimAtCanvasPoint(
+                doc = snapshot.activeDoc,
+                pointMm = pointMm,
+                addMode = addMode,
+                snapRadiusMm = 14f,
+                arabicUi = ar
+            )
+            withContext(Dispatchers.Main) {
+                if (res.foundAndChanged) {
+                    updateActiveDoc { res.stats.doc }
+                    val ptStr = res.snappedPoint?.let { "%.1f, %.1f".format(it.x, it.y) } ?: ""
+                    _uiState.update {
+                        it.copy(
+                            view = it.view.copy(showConnectors = true),
+                            statusMessage = if (addMode) {
+                                if (ar) "✂ تم إضافة مقص عند ($ptStr) • إجمالي المقصات: ${res.stats.trimsAfter}"
+                                else "✂ Added TRIM near ($ptStr) • Total trims: ${res.stats.trimsAfter}"
+                            } else {
+                                if (ar) "تم إزالة المقص عند ($ptStr) • إجمالي المقصات: ${res.stats.trimsAfter}"
+                                else "Removed TRIM near ($ptStr) • Total trims: ${res.stats.trimsAfter}"
+                            }
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = if (addMode) {
+                                if (ar) "اقترب أكثر من غرزة أو خط لتثبيت المقص عندها"
+                                else "Tap closer to a stitch or contour to insert a TRIM"
+                            } else {
+                                if (ar) "لا توجد علامة مقص قريبة من موضع الضغط"
+                                else "No active TRIM found near that tap point"
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun addTrimManual(wholeDesign: Boolean, includeColorChanges: Boolean = true) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign) emptySet() else snapshot.selectedObjectIds
+        viewModelScope.launch(Dispatchers.Default) {
+            val stats = StitchEngine.addTrimToObjects(
+                doc = snapshot.activeDoc,
+                targetIds = targetIds,
+                includeColorChanges = includeColorChanges
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { stats.doc }
+                _uiState.update {
+                    it.copy(
+                        view = it.view.copy(showConnectors = true),
+                        statusMessage = if (ar) {
+                            "✂ تم إضافة المقص (${stats.trimsBefore} ← ${stats.trimsAfter} مقص)"
+                        } else {
+                            "✂ Trims updated (${stats.trimsBefore} -> ${stats.trimsAfter})"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun removeTrimsManual(wholeDesign: Boolean, disableColorChangeTrims: Boolean = false) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign) emptySet() else snapshot.selectedObjectIds
+        viewModelScope.launch(Dispatchers.Default) {
+            val stats = StitchEngine.removeTrimsFromDoc(
+                doc = snapshot.activeDoc,
+                targetIds = targetIds,
+                disableColorChangeTrims = disableColorChangeTrims
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { stats.doc }
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) {
+                            "تم حذف/تعطيل المقص (${stats.trimsBefore} ← ${stats.trimsAfter} مقص)"
+                        } else {
+                            "Removed/disabled trims (${stats.trimsBefore} -> ${stats.trimsAfter})"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyAutoTrimSettings(
+        trimOnColorChange: Boolean,
+        addJumpThresholdMm: Float?,
+        removeShortThresholdMm: Float?
+    ) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        viewModelScope.launch(Dispatchers.Default) {
+            val stats = StitchEngine.applyAutoTrimRules(
+                doc = snapshot.activeDoc,
+                trimOnColorChange = trimOnColorChange,
+                addTrimOnJumpsOverMm = addJumpThresholdMm,
+                removeShortTrimsUnderMm = removeShortThresholdMm,
+                arabicUi = ar
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { stats.doc }
+                _uiState.update {
+                    it.copy(
+                        view = it.view.copy(showConnectors = true),
+                        statusMessage = if (ar) {
+                            "✂ تم تطبيق التحكم التلقائي بالمقص: ${stats.trimsBefore} ← ${stats.trimsAfter} مقص"
+                        } else {
+                            "✂ Auto trim rules applied: ${stats.trimsBefore} -> ${stats.trimsAfter} trims"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     fun buildExportBytes(format: MachineFormat): ByteArray {
         val doc = _uiState.value.activeDoc
         val stitches = doc.buildMachineStitches()
-        val hasLeadJumpOrigin = doc.leadInJumpOffsetMm != null
+        val startAtFirstStitchOrigin = doc.leadInJumpOffsetMm != null ||
+            (doc.lockedStartDirection != null && doc.startEndMode == StartEndMode.AUTO_FIRST_LAST)
         return when (format) {
             MachineFormat.DST -> DstCodec.encodeDst(
                 designName = doc.name,
                 stitches = stitches,
                 colorStops = doc.colorStops,
-                startAtFirstPoint = hasLeadJumpOrigin
+                startAtFirstPoint = startAtFirstStitchOrigin
             )
             MachineFormat.DSB -> DstCodec.encodeDsb(
                 designName = doc.name,
                 stitches = stitches,
                 colorStops = doc.colorStops,
-                startAtFirstPoint = hasLeadJumpOrigin
+                startAtFirstPoint = startAtFirstStitchOrigin,
+                trimBeforeColorChange = doc.trimOnColorChange
             )
             MachineFormat.EXP -> DstCodec.encodeExp(
                 stitches = stitches,
-                startAtFirstPoint = hasLeadJumpOrigin
+                startAtFirstPoint = startAtFirstStitchOrigin
             )
             MachineFormat.EMP -> DstCodec.encodeEmp(
                 designName = doc.name,
@@ -1752,7 +1908,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 widthMm = doc.bounds.width,
                 heightMm = doc.bounds.height,
                 designJson = DesignSerializer.toJson(doc),
-                startAtFirstPoint = hasLeadJumpOrigin
+                startAtFirstPoint = startAtFirstStitchOrigin
             )
         }
     }
@@ -1956,19 +2112,27 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun slowRedrawTransitionIndices(doc: DesignDocument): Set<Int> {
         val visible = doc.objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
-        if (visible.size <= 1) return emptySet()
+        if (visible.isEmpty()) return emptySet()
         val boundaries = mutableSetOf<Int>()
-        var offset = visible.first().cachedStitches.size
-        var prevObj = visible.first()
-        for (i in 1 until visible.size) {
-            val curObj = visible[i]
-            val prevPt = prevObj.cachedStitches.lastOrNull()
-            val curPt = curObj.cachedStitches.firstOrNull()
-            val jumpDist = if (prevPt != null && curPt != null) {
-                hypot(curPt.x - prevPt.x, curPt.y - prevPt.y)
-            } else 0f
-            if (curObj.colorIndex != prevObj.colorIndex || curObj.trimBeforeEntry || jumpDist >= 2.0f) {
-                boundaries.add(offset + 1)
+        var offset = 0
+        var prevObj: EmbroideryObject? = null
+        for (curObj in visible) {
+            if (prevObj != null) {
+                val prevPt = prevObj.cachedStitches.lastOrNull()
+                val curPt = curObj.cachedStitches.firstOrNull()
+                val jumpDist = if (prevPt != null && curPt != null) {
+                    hypot(curPt.x - prevPt.x, curPt.y - prevPt.y)
+                } else 0f
+                val isColorSwitch = curObj.colorIndex != prevObj.colorIndex
+                val hasTrim = curObj.trimBeforeEntry || (isColorSwitch && doc.trimOnColorChange)
+                if (hasTrim || isColorSwitch || jumpDist >= 2.0f) {
+                    boundaries.add(offset + 1)
+                }
+            }
+            for ((sIdx, s) in curObj.cachedStitches.withIndex()) {
+                if (s.kind == StitchKind.TRIM) {
+                    boundaries.add(offset + sIdx + 1)
+                }
             }
             offset += curObj.cachedStitches.size
             prevObj = curObj
@@ -2011,6 +2175,257 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     delay(480L)
                 } else {
                     delay(33L)
+                }
+            }
+        }
+    }
+
+    // --- Wilcom Pro Quality & Machine Prep Tools ---
+    fun activateObjectSelectMode() {
+        val ar = _uiState.value.arabicUi
+        _uiState.update {
+            it.copy(
+                activeTool = ToolMode.SELECT,
+                statusMessage = if (ar) {
+                    "تحديد كائن بلمسة: اضغط مباشرة على أي كائن أو غرزة لتحديده"
+                } else {
+                    "Object Select active: tap any object or stitch"
+                }
+            )
+        }
+    }
+
+    fun applyClosestJoin(wholeDesign: Boolean, keepColorGrouping: Boolean = true) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        updateActiveDoc { doc ->
+            StitchEngine.applyClosestJoin(doc, targetIds = targetIds, keepColorGrouping = keepColorGrouping)
+        }
+        _uiState.update {
+            it.copy(
+                view = it.view.copy(showConnectors = true, showStartEndMarkers = true),
+                statusMessage = if (ar) {
+                    "تم تطبيق أقرب نقطة توصيل (Closest Join) لتقليل القفزات بين الأجزاء"
+                } else {
+                    "Applied Closest Join across objects"
+                }
+            )
+        }
+    }
+
+    fun removeOverlaps(wholeDesign: Boolean, overlapMarginMm: Float = 0.65f) {
+        val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        viewModelScope.launch(Dispatchers.Default) {
+            val stats = StitchEngine.removeOverlapsInDoc(doc, overlapMarginMm = overlapMarginMm, targetIds = targetIds)
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { stats.doc }
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) {
+                            if (stats.removedStitches > 0) {
+                                "إزالة التداخل: تم حذف ${stats.removedStitches} غرزة متداخلة من ${stats.affectedObjects} جزء"
+                            } else {
+                                "لا توجد غرز متداخلة زائدة تحتاج إزالة"
+                            }
+                        } else {
+                            if (stats.removedStitches > 0) {
+                                "Removed ${stats.removedStitches} overlapping stitches across ${stats.affectedObjects} objects"
+                            } else {
+                                "No overlapping buried stitches found"
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyTieInOut(wholeDesign: Boolean, enable: Boolean) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        updateActiveDoc { doc ->
+            StitchEngine.applyTieInOutToDoc(doc, targetIds = targetIds, enable = enable)
+        }
+        _uiState.update {
+            it.copy(
+                statusMessage = if (ar) {
+                    if (enable) "تم تفعيل غرز الأمان (Tie-In / Tie-Off) لمنع فك الخيط" else "تم إيقاف غرز الأمان"
+                } else {
+                    if (enable) "Tie-In / Tie-Off lock stitches enabled" else "Tie-In / Tie-Off lock stitches disabled"
+                }
+            )
+        }
+    }
+
+    fun applyPullCompensation(wholeDesign: Boolean, pullCompMm: Float = 0.35f) {
+        val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        viewModelScope.launch(Dispatchers.Default) {
+            val nextDoc = StitchEngine.applyPullCompensationToDoc(doc, targetIds = targetIds, pullCompMm = pullCompMm)
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { nextDoc }
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) {
+                            "تم تطبيق تعويض شد القماش (+${"%.2f".format(pullCompMm)} مم)"
+                        } else {
+                            "Applied Pull Comp (+${"%.2f".format(pullCompMm)} mm)"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyAutoUnderlay(wholeDesign: Boolean, enable: Boolean = true) {
+        val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        viewModelScope.launch(Dispatchers.Default) {
+            val nextDoc = StitchEngine.applyAutoUnderlayToDoc(doc, targetIds = targetIds, enable = enable)
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { nextDoc }
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) {
+                            if (enable) "تم تطبيق بطانة التثبيت الأوتوماتيك حسب نوع وعرض كل جزء" else "تمت إزالة البطانة"
+                        } else {
+                            if (enable) "Applied Auto Underlay based on stitch type and width" else "Underlay cleared"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun autoFitDesignToHoop() {
+        val ar = _uiState.value.arabicUi
+        updateActiveDoc { doc -> StitchEngine.autoFitToHoop(doc) }
+        val updated = _uiState.value.activeDoc
+        zoomToFit(updated)
+        val b = updated.bounds
+        _uiState.update {
+            it.copy(
+                view = it.view.copy(showHoop = true),
+                statusMessage = if (ar) {
+                    "ملاءمة داخل الطارة: ${"%.1f".format(b.width)} × ${"%.1f".format(b.height)} مم في المركز"
+                } else {
+                    "Auto Fit to Hoop: ${"%.1f".format(b.width)} × ${"%.1f".format(b.height)} mm"
+                }
+            )
+        }
+    }
+
+    fun connectPathsWithoutTrim(wholeDesign: Boolean, connectDifferentColors: Boolean = false) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        val stats = StitchEngine.connectPathsWithoutTrim(
+            doc = snapshot.activeDoc,
+            targetIds = targetIds,
+            connectDifferentColors = connectDifferentColors,
+            arabicUi = ar
+        )
+        updateActiveDoc { stats.doc }
+        _uiState.update {
+            it.copy(
+                view = it.view.copy(showConnectors = true),
+                statusMessage = if (ar) {
+                    "تم ربط المسارات بدون قص (إزالة ${stats.trimsChanged} مقص • ${stats.bridgesCount} جسر توصيل)"
+                } else {
+                    "Connected paths without trim (cleared ${stats.trimsChanged} trims, ${stats.bridgesCount} bridges)"
+                }
+            )
+        }
+    }
+
+    fun restorePathsWithTrim(wholeDesign: Boolean) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        val stats = StitchEngine.restorePathsWithTrim(
+            doc = snapshot.activeDoc,
+            targetIds = targetIds
+        )
+        updateActiveDoc { stats.doc }
+        _uiState.update {
+            it.copy(
+                view = it.view.copy(showConnectors = true),
+                statusMessage = if (ar) {
+                    "تم إرجاع المسارات بالقص ✂ (تفعيل ${stats.trimsChanged} مقص • إزالة ${stats.bridgesCount} جسر توصيل)"
+                } else {
+                    "Restored trimmed paths ✂ (${stats.trimsChanged} trims enabled, ${stats.bridgesCount} bridges removed)"
+                }
+            )
+        }
+    }
+
+    fun addOffsetOutlineBorder(
+        wholeDesign: Boolean,
+        isSatinBorder: Boolean,
+        offsetMm: Float = 1.8f,
+        borderWidthMm: Float = 2.8f
+    ) {
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        updateActiveDoc { doc ->
+            StitchEngine.createOffsetOutlineBorder(
+                doc = doc,
+                targetIds = targetIds,
+                offsetMm = offsetMm,
+                isSatinBorder = isSatinBorder,
+                borderWidthMm = borderWidthMm,
+                colorIndex = snapshot.activeColorIndex,
+                arabicUi = ar
+            )
+        }
+        _uiState.update {
+            it.copy(
+                statusMessage = if (ar) {
+                    if (isSatinBorder) "تم إنشاء برواز تطريز ساتان حول التصميم" else "تم إنشاء برواز شنيط سلسلة (Offset Outline)"
+                } else {
+                    if (isSatinBorder) "Created Satin Border around selection/design" else "Created Chain Offset Outline"
+                }
+            )
+        }
+    }
+
+    fun quickConvertDesignStitch(
+        wholeDesign: Boolean,
+        preset: QuickStitchPreset,
+        addChainBorderOnMoss: Boolean = true
+    ) {
+        val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        viewModelScope.launch(Dispatchers.Default) {
+            val nextDoc = StitchEngine.quickConvertDesignStitchType(
+                doc = doc,
+                targetIds = targetIds,
+                preset = preset,
+                addChainOutlineOnMoss = addChainBorderOnMoss,
+                arabicUi = ar
+            )
+            withContext(Dispatchers.Main) {
+                updateActiveDoc { nextDoc }
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) {
+                            "تم تحويل غرزة التصميم بسرعة إلى: ${preset.labelAr}"
+                        } else {
+                            "Quick converted stitch type to: ${preset.label}"
+                        }
+                    )
                 }
             }
         }

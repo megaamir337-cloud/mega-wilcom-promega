@@ -6,6 +6,7 @@ import com.example.model.DesignDocument
 import com.example.model.EmbroideryObject
 import com.example.model.LetteringCurve
 import com.example.model.LetteringFontStyle
+import com.example.model.MachineStartDirection
 import com.example.model.ObjectGeometry
 import com.example.model.PointMm
 import com.example.model.StartEndMode
@@ -38,6 +39,10 @@ object DesignSerializer {
             root.put("leadJumpX", it.x.toDouble())
             root.put("leadJumpY", it.y.toDouble())
         }
+        doc.lockedStartDirection?.let {
+            root.put("lockedStartDirection", it.name)
+        }
+        root.put("trimOnColorChange", doc.trimOnColorChange)
         root.put("updatedAt", doc.updatedAt)
 
         val paletteArr = JSONArray()
@@ -89,6 +94,7 @@ object DesignSerializer {
                 put("borderWidthMm", obj.params.borderWidthMm.toDouble())
                 put("reverseStitchPath", obj.params.reverseStitchPath)
                 put("minDeadStitchMm", obj.params.minDeadStitchMm.toDouble())
+                put("tieInOut", obj.params.tieInOut)
             })
 
             val geomObj = JSONObject()
@@ -167,7 +173,8 @@ object DesignSerializer {
                 satinMaxWidthMm = pObj.optDouble("satinMaxWidthMm", 7.0).toFloat(),
                 borderWidthMm = pObj.optDouble("borderWidthMm", 2.6).toFloat(),
                 reverseStitchPath = pObj.optBoolean("reverseStitchPath", false),
-                minDeadStitchMm = pObj.optDouble("minDeadStitchMm", 0.0).toFloat()
+                minDeadStitchMm = pObj.optDouble("minDeadStitchMm", 0.0).toFloat(),
+                tieInOut = pObj.optBoolean("tieInOut", false)
             )
             val gObj = jo.getJSONObject("geometry")
             val geometry: ObjectGeometry = when (gObj.getString("type")) {
@@ -227,6 +234,10 @@ object DesignSerializer {
         val leadJumpOffset = if (root.has("leadJumpX") && root.has("leadJumpY")) {
             PointMm(root.getDouble("leadJumpX").toFloat(), root.getDouble("leadJumpY").toFloat())
         } else null
+        val lockedDirName = root.optString("lockedStartDirection", "")
+        val lockedDir = if (lockedDirName.isNotBlank()) {
+            runCatching { MachineStartDirection.valueOf(lockedDirName) }.getOrNull()
+        } else null
 
         return DesignDocument(
             id = root.getString("id"),
@@ -239,6 +250,8 @@ object DesignSerializer {
             startAnchor = sAnchor,
             endAnchor = eAnchor,
             leadInJumpOffsetMm = leadJumpOffset,
+            lockedStartDirection = lockedDir,
+            trimOnColorChange = root.optBoolean("trimOnColorChange", true),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             isDirty = false
         )

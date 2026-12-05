@@ -610,4 +610,394 @@ class StitchEngineAndDstTest {
         }
         assertTrue("DSB export should encode Barudan trim opcode 0x07 for merged part boundary", hasTrimOpcode)
     }
+
+    @Test
+    fun lockedTopStartOrdersClosedLoopsAndExportsDstDsbFromTop() {
+        // Closed RawStitchBlock starting at bottom (+30) going around to top (-30)
+        val closedLoopPts = listOf(
+            PointMm(0f, 30f),
+            PointMm(12f, 15f),
+            PointMm(12f, -15f),
+            PointMm(0f, -30f),
+            PointMm(-12f, -15f),
+            PointMm(-12f, 15f),
+            PointMm(0f, 30f)
+        )
+        val loopObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "closed_loop",
+                name = "Closed Loop",
+                toolLabel = "DST",
+                colorIndex = 0,
+                geometry = ObjectGeometry.RawStitchBlock(closedLoopPts),
+                params = StitchParams(stitchType = StitchType.RUN)
+            )
+        )
+        // ClosedShape Tatami with 180-deg fill angle placed lower
+        val rect = StitchEngine.createRectangle(-10f, 10f, 10f, 40f)
+        val tatamiObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "tatami_180",
+                name = "Tatami",
+                toolLabel = "Complex Fill",
+                colorIndex = 2,
+                geometry = ObjectGeometry.ClosedShape(rect),
+                params = StitchParams(stitchType = StitchType.TATAMI, stitchAngleDeg = 180f)
+            )
+        )
+        val initialDoc = SampleDesigns.createBlankDesign(12).copy(objects = listOf(tatamiObj, loopObj))
+
+        val lockedTop = StitchEngine.reorderMachinePath(
+            doc = initialDoc,
+            direction = com.example.model.MachineStartDirection.TOP_TO_BOTTOM,
+            keepColorGrouping = false
+        )
+        assertEquals(com.example.model.MachineStartDirection.TOP_TO_BOTTOM, lockedTop.lockedStartDirection)
+        val minY = lockedTop.bounds.top
+        assertEquals(minY, lockedTop.effectiveStartPoint!!.y, 1.0f)
+
+        // Speed optimizer must preserve lockedStartDirection and top starting point
+        val optimized = StitchEngine.optimizeDesignForMachineSpeed(
+            doc = lockedTop,
+            level = StitchEngine.SpeedOptimizeLevel.BALANCED_PROD,
+            keepColorsSeparate = true
+        ).doc
+        assertEquals(com.example.model.MachineStartDirection.TOP_TO_BOTTOM, optimized.lockedStartDirection)
+        assertEquals(optimized.bounds.top, optimized.effectiveStartPoint!!.y, 1.5f)
+
+        // JSON round-trip preserves lockedStartDirection and trimOnColorChange
+        val restored = DesignSerializer.fromJson(DesignSerializer.toJson(optimized))
+        assertEquals(com.example.model.MachineStartDirection.TOP_TO_BOTTOM, restored.lockedStartDirection)
+        assertEquals(optimized.trimOnColorChange, restored.trimOnColorChange)
+
+        // DST export with startAtFirstPoint=true must place origin (0,0) at top stitch so +Y extent is 0
+        val dstBytes = DstCodec.encodeDst(
+            designName = "TopLocked",
+            stitches = restored.buildMachineStitches(),
+            colorStops = restored.colorStops,
+            startAtFirstPoint = true
+        )
+        val header = String(dstBytes, 0, 512, Charsets.US_ASCII)
+        val plusYMatch = Regex("\\+Y:\\s*(\\d+)").find(header)
+        assertTrue("DST header must contain +Y field", plusYMatch != null)
+        val plusYVal = plusYMatch!!.groupValues[1].toInt()
+        assertTrue("Relative +Y above top start must be <= 5 (0.5mm), was $plusYVal", plusYVal <= 5)
+
+        val decodedParts = DstCodec.decodeDstParts(dstBytes, jumpSplitThresholdMm = 5f)
+        assertTrue("Decoded DST should contain motif parts", decodedParts.isNotEmpty())
+        val firstDecodedStitch = decodedParts.first().stitches.first()
+        assertEquals(0f, firstDecodedStitch.x, 0.5f)
+        assertEquals(0f, firstDecodedStitch.y, 0.5f)
+        assertTrue(
+            "Subsequent decoded stitches must progress downward (canvas y >= -0.5)",
+            decodedParts.flatMap { it.stitches }.all { it.y >= -0.5f }
+        )
+    }
+
+    @Test
+    fun manualAutoAndCanvasTapTrimManagementWorksAndEncodesDsb() {
+        val runPts = (0..12).map { i -> PointMm(i * 2.5f, 0f) }
+        val obj1 = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "run1",
+                name = "Run 1",
+                toolLabel = "Run",
+                colorIndex = 0,
+                geometry = ObjectGeometry.RawStitchBlock(runPts),
+                params = StitchParams(stitchType = StitchType.RUN)
+            )
+        )
+        val obj2 = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "run2",
+                name = "Run 2",
+                toolLabel = "Run",
+                colorIndex = 2,
+                geometry = ObjectGeometry.RawStitchBlock(
+                    listOf(PointMm(40f, 0f), PointMm(43f, 0f), PointMm(46f, 0f))
+                ),
+                params = StitchParams(stitchType = StitchType.RUN)
+            )
+        )
+        val doc = SampleDesigns.createBlankDesign(12).copy(objects = listOf(obj1, obj2))
+        // Default trimOnColorChange=true yields 1 trim at the color change
+        assertEquals(1, StitchEngine.countDocumentTrims(doc))
+
+        // 1. Canvas tap ADD_TRIM near middle of obj1 splits it and adds a TRIM cut
+        val tapAdd = StitchEngine.applyTrimAtCanvasPoint(
+            doc = doc,
+            pointMm = PointMm(15f, 0f),
+            addMode = true,
+            snapRadiusMm = 8f,
+            arabicUi = true
+        )
+        assertTrue("Canvas tap add should split & add trim", tapAdd.foundAndChanged)
+        assertTrue("Trim count should increase", tapAdd.stats.trimsAfter > tapAdd.stats.trimsBefore)
+        assertEquals(3, tapAdd.stats.doc.objects.size)
+
+        // 2. Canvas tap REMOVE_TRIM at that snapped location removes that trim cleanly
+        val tapRemove = StitchEngine.applyTrimAtCanvasPoint(
+            doc = tapAdd.stats.doc,
+            pointMm = tapAdd.snappedPoint!!,
+            addMode = false,
+            snapRadiusMm = 8f,
+            arabicUi = true
+        )
+        assertTrue("Canvas tap remove should clear nearby trim", tapRemove.foundAndChanged)
+        assertTrue("Trim count should decrease", tapRemove.stats.trimsAfter < tapRemove.stats.trimsBefore)
+
+        // 3. Manual addTrimToObjects across all parts adds TRIM between same-color split segments too
+        val allTrimmed = StitchEngine.addTrimToObjects(tapRemove.stats.doc, targetIds = emptySet()).doc
+        assertEquals(2, StitchEngine.countDocumentTrims(allTrimmed))
+
+        // 4. Remove all trims & disable color-change trims -> 0 trims and DSB has no 0x07 opcode
+        val noTrims = StitchEngine.removeTrimsFromDoc(
+            doc = allTrimmed,
+            targetIds = emptySet(),
+            disableColorChangeTrims = true
+        ).doc
+        assertEquals(0, StitchEngine.countDocumentTrims(noTrims))
+        assertEquals(false, noTrims.trimOnColorChange)
+        assertTrue(noTrims.buildMachineStitches().none { it.kind == com.example.model.StitchKind.TRIM })
+
+        val dsbNoTrim = DstCodec.encodeDsb(
+            designName = noTrims.name,
+            stitches = noTrims.buildMachineStitches(),
+            colorStops = noTrims.colorStops,
+            trimBeforeColorChange = noTrims.trimOnColorChange
+        )
+        var found07 = false
+        var idx = 512
+        while (idx + 2 < dsbNoTrim.size) {
+            val ctrl = dsbNoTrim[idx].toInt() and 0xFF
+            if ((ctrl and 0x1F) == 0x07) {
+                found07 = true
+                break
+            }
+            idx += 3
+        }
+        assertTrue("DSB should not emit trim opcode 0x07 when color-change trims are disabled", !found07)
+
+        // 5. Auto Trim rules: re-enable color change trims, add trims on jumps > 5mm, remove short trims < 2mm
+        val jumpPts = listOf(
+            PointMm(0f, 10f), PointMm(2f, 10f), PointMm(4f, 10f),
+            PointMm(16f, 10f), PointMm(18f, 10f), PointMm(20f, 10f)
+        )
+        val jumpObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "jump_obj",
+                name = "Jump Object",
+                toolLabel = "DST",
+                colorIndex = 0,
+                geometry = ObjectGeometry.RawStitchBlock(jumpPts),
+                params = StitchParams(stitchType = StitchType.RUN)
+            )
+        )
+        val shortTrimObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "short_trim_obj",
+                name = "Short",
+                toolLabel = "DST",
+                colorIndex = 0,
+                geometry = ObjectGeometry.RawStitchBlock(
+                    listOf(PointMm(20.5f, 10f), PointMm(23f, 10f), PointMm(26f, 10f))
+                ),
+                params = StitchParams(stitchType = StitchType.RUN),
+                trimBeforeEntry = true
+            )
+        )
+        val autoInput = noTrims.copy(objects = listOf(jumpObj, shortTrimObj, obj2))
+        val autoResult = StitchEngine.applyAutoTrimRules(
+            doc = autoInput,
+            trimOnColorChange = true,
+            addTrimOnJumpsOverMm = 5.0f,
+            removeShortTrimsUnderMm = 2.0f,
+            arabicUi = true
+        )
+        assertTrue(autoResult.doc.trimOnColorChange)
+        // Jump object (12mm jump > 5mm) got split with trimBeforeEntry=true, while short 0.5mm trimBeforeEntry was removed
+        assertTrue(
+            "Long >5mm jump should receive TRIM cut",
+            autoResult.doc.objects.any { it.trimBeforeEntry }
+        )
+        assertTrue(
+            "Short 0.5mm entry trim should be removed",
+            autoResult.doc.objects.firstOrNull { it.id == "short_trim_obj" }?.trimBeforeEntry == false
+        )
+    }
+
+    @Test
+    fun wilcomProQualityPrepToolsWorkEndToEnd() {
+        val baseTatami = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "base_tatami",
+                name = "Base Fill",
+                toolLabel = "Fill",
+                colorIndex = 0,
+                geometry = ObjectGeometry.ClosedShape(StitchEngine.createRectangle(-20f, -20f, 20f, 20f)),
+                params = StitchParams(stitchType = StitchType.TATAMI, stitchSpacingMm = 0.45f, pullCompMm = 0.0f)
+            )
+        )
+        val topPatch = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "top_patch",
+                name = "Top Patch",
+                toolLabel = "Fill",
+                colorIndex = 2,
+                geometry = ObjectGeometry.ClosedShape(StitchEngine.createRectangle(-9f, -9f, 9f, 9f)),
+                params = StitchParams(stitchType = StitchType.TATAMI, stitchSpacingMm = 0.45f, pullCompMm = 0.0f)
+            )
+        )
+        val farRun = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "far_run",
+                name = "Far Run",
+                toolLabel = "Run",
+                colorIndex = 0,
+                geometry = ObjectGeometry.OpenShape(listOf(PointMm(55f, 0f), PointMm(75f, 0f))),
+                params = StitchParams(stitchType = StitchType.RUN, underlay1 = com.example.model.UnderlayType.EDGE_RUN)
+            )
+        )
+        val doc = SampleDesigns.createBlankDesign(12).copy(
+            hoopId = "brother_130x180",
+            objects = listOf(baseTatami, farRun, topPatch)
+        )
+
+        // 1. Closest Join keeps color grouping & reorders smoothly
+        val joined = StitchEngine.applyClosestJoin(doc, keepColorGrouping = false)
+        assertEquals(3, joined.objects.size)
+
+        // 2. Remove Overlaps trims underlying buried stitches under topPatch
+        val overlapStats = StitchEngine.removeOverlapsInDoc(doc, overlapMarginMm = 0.5f)
+        assertTrue("Should remove overlapping buried stitches (${overlapStats.removedStitches})", overlapStats.removedStitches > 20)
+        assertTrue(overlapStats.doc.objects[0].stitchCount < baseTatami.stitchCount)
+
+        // 3. Tie-In / Tie-Off lock stitches + JSON serialization roundtrip
+        val withTie = StitchEngine.applyTieInOutToDoc(doc, enable = true)
+        assertEquals(baseTatami.stitchCount + 7, withTie.objects.first().stitchCount)
+        val restoredTie = DesignSerializer.fromJson(DesignSerializer.toJson(withTie))
+        assertTrue(restoredTie.objects.all { it.params.tieInOut })
+        val withoutTie = StitchEngine.applyTieInOutToDoc(restoredTie, enable = false)
+        assertEquals(baseTatami.stitchCount, withoutTie.objects.first().stitchCount)
+
+        // 4. Pull Comp +0.35 mm widens fill bounds
+        val compDoc = StitchEngine.applyPullCompensationToDoc(doc, pullCompMm = 0.35f)
+        assertEquals(0.35f, compDoc.objects.first().params.pullCompMm, 0.001f)
+        assertTrue(
+            "Pull Comp +0.35mm should widen fill horizontally",
+            StitchEngine.boundsOfObject(compDoc.objects.first()).width > StitchEngine.boundsOfObject(baseTatami).width
+        )
+
+        // 5. Auto Underlay assigns EDGE_RUN+TATAMI to wide Tatami and NONE to Run
+        val autoUnder = StitchEngine.applyAutoUnderlayToDoc(doc, enable = true)
+        assertEquals(com.example.model.UnderlayType.EDGE_RUN, autoUnder.objects[0].params.underlay1)
+        assertEquals(com.example.model.UnderlayType.TATAMI, autoUnder.objects[0].params.underlay2)
+        assertEquals(com.example.model.UnderlayType.NONE, autoUnder.objects[1].params.underlay1)
+
+        // 6. Auto Fit to Hoop scales oversized design cleanly inside active hoop (130x180)
+        val bigObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "oversized",
+                name = "Big",
+                toolLabel = "Fill",
+                colorIndex = 0,
+                geometry = ObjectGeometry.ClosedShape(StitchEngine.createRectangle(-110f, -110f, 110f, 110f)),
+                params = StitchParams(stitchType = StitchType.TATAMI, stitchSpacingMm = 1.0f)
+            )
+        )
+        val oversizedDoc = doc.copy(hoopId = "brother_130x180", objects = listOf(bigObj))
+        val fitted = StitchEngine.autoFitToHoop(oversizedDoc, marginRatio = 0.90f)
+        assertTrue("Fitted width must fit inside 130mm hoop (${fitted.bounds.width})", fitted.bounds.width <= 130f * 0.92f)
+        assertTrue("Fitted height must fit inside 180mm hoop (${fitted.bounds.height})", fitted.bounds.height <= 180f * 0.92f)
+        assertEquals(0f, fitted.bounds.centerX, 0.5f)
+        assertEquals(0f, fitted.bounds.centerY, 0.5f)
+    }
+
+    @Test
+    fun connectAndRestorePathsBordersAndChenilleMossChainWork() {
+        val partA = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "pa",
+                name = "Part A",
+                toolLabel = "Rect",
+                colorIndex = 0,
+                geometry = ObjectGeometry.ClosedShape(StitchEngine.createRectangle(-25f, -10f, -5f, 10f)),
+                params = StitchParams(stitchType = StitchType.TATAMI, stitchSpacingMm = 0.8f)
+            )
+        )
+        val partB = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "pb",
+                name = "Part B",
+                toolLabel = "Rect",
+                colorIndex = 0,
+                geometry = ObjectGeometry.ClosedShape(StitchEngine.createRectangle(5f, -10f, 25f, 10f)),
+                params = StitchParams(stitchType = StitchType.TATAMI, stitchSpacingMm = 0.8f),
+                trimBeforeEntry = true
+            )
+        )
+        val doc = SampleDesigns.createBlankDesign(12).copy(objects = listOf(partA, partB))
+        assertEquals(1, StitchEngine.countDocumentTrims(doc))
+
+        // 1. Connect paths without trim removes trims & inserts reversible bridge
+        val connected = StitchEngine.connectPathsWithoutTrim(doc, arabicUi = true)
+        assertEquals(0, StitchEngine.countDocumentTrims(connected.doc))
+        assertTrue("Should insert reversible travel bridge", connected.bridgesCount >= 1)
+        assertTrue(connected.doc.objects.any { it.groupId == "auto_connect_bridge" })
+
+        // 2. Restore paths with trim strips travel bridges and restores TRIM cuts
+        val restored = StitchEngine.restorePathsWithTrim(connected.doc)
+        assertTrue(restored.doc.objects.none { it.groupId == "auto_connect_bridge" })
+        assertTrue("Should restore TRIM cut between separated parts", StitchEngine.countDocumentTrims(restored.doc) >= 1)
+
+        // 3. Offset Chain Outline & Satin Border
+        val withChainOffset = StitchEngine.createOffsetOutlineBorder(
+            doc = doc,
+            targetIds = setOf("pa"),
+            offsetMm = 2.0f,
+            isSatinBorder = false,
+            arabicUi = true
+        )
+        assertEquals(3, withChainOffset.objects.size)
+        assertEquals(StitchType.CHENILLE_CHAIN, withChainOffset.objects.last().params.stitchType)
+        assertTrue(withChainOffset.objects.last().stitchCount > 10)
+
+        val withSatinBorder = StitchEngine.createOffsetOutlineBorder(
+            doc = doc,
+            targetIds = setOf("pa"),
+            offsetMm = 2.0f,
+            isSatinBorder = true,
+            borderWidthMm = 3.0f,
+            arabicUi = true
+        )
+        assertEquals(StitchType.SATIN, withSatinBorder.objects.last().params.stitchType)
+        assertTrue(withSatinBorder.objects.last().geometry is ObjectGeometry.OpenShape)
+
+        // 4. Quick Convert: Moss, Chain, and Moss + Chain
+        val mossDoc = StitchEngine.quickConvertDesignStitchType(
+            doc = doc,
+            preset = com.example.model.QuickStitchPreset.CHENILLE_MOSS,
+            arabicUi = true
+        )
+        assertTrue(mossDoc.objects.all { it.params.stitchType == StitchType.CHENILLE_MOSS && it.stitchCount > 20 })
+
+        val chainDoc = StitchEngine.quickConvertDesignStitchType(
+            doc = doc,
+            preset = com.example.model.QuickStitchPreset.CHENILLE_CHAIN,
+            arabicUi = true
+        )
+        assertTrue(chainDoc.objects.all { it.params.stitchType == StitchType.CHENILLE_CHAIN && it.stitchCount > 20 })
+
+        val mossAndChainDoc = StitchEngine.quickConvertDesignStitchType(
+            doc = doc,
+            preset = com.example.model.QuickStitchPreset.MOSS_AND_CHAIN,
+            addChainOutlineOnMoss = true,
+            arabicUi = true
+        )
+        assertEquals(4, mossAndChainDoc.objects.size)
+        assertTrue(mossAndChainDoc.objects.any { it.params.stitchType == StitchType.CHENILLE_MOSS })
+        assertTrue(mossAndChainDoc.objects.any { it.params.stitchType == StitchType.CHENILLE_CHAIN })
+    }
 }
+
+

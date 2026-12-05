@@ -25,8 +25,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BorderOuter
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.Delete
@@ -133,6 +135,8 @@ fun WilcomMenuBar(
     onShowCleanStitchesDialog: () -> Unit,
     onShowLeadInJumpDialog: () -> Unit,
     onShowSpeedOptimizeDialog: () -> Unit,
+    onShowTrimManagerDialog: () -> Unit,
+    onShowWilcomProToolsDialog: () -> Unit,
     onStartEndAtLastStitch: () -> Unit,
     onShowStartEndDialog: () -> Unit,
     onMirrorH: () -> Unit,
@@ -246,7 +250,14 @@ fun WilcomMenuBar(
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى تاتامي" else "Convert to Tatami") }, onClick = { closeAndRun { onConvertStitchType(StitchType.TATAMI) } })
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى ساتان" else "Convert to Satin") }, onClick = { closeAndRun { onConvertStitchType(StitchType.SATIN) } })
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى رن" else "Convert to Run") }, onClick = { closeAndRun { onConvertStitchType(StitchType.RUN) } })
+            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى موس (شنيط)" else "Convert to Chenille Moss") }, onClick = { closeAndRun { onConvertStitchType(StitchType.CHENILLE_MOSS) } })
+            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى سلسلة (شنيط)" else "Convert to Chenille Chain") }, onClick = { closeAndRun { onConvertStitchType(StitchType.CHENILLE_CHAIN) } })
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى أبليكية" else "Convert to Appliqué") }, onClick = { closeAndRun { onConvertStitchType(StitchType.APPLIQUE) } })
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(if (ar) "أدوات ويلكم الاحترافية (جودة وتجهيز الماكينة)..." else "Wilcom Pro Tools (Quality & Machine Prep)...") },
+                onClick = { closeAndRun(onShowWilcomProToolsDialog) }
+            )
             HorizontalDivider()
             DropdownMenuItem(
                 text = { Text(if (ar) "خف كثافة لون أو كل الألوان..." else "Thin Color / All Colors Density...") },
@@ -276,6 +287,10 @@ fun WilcomMenuBar(
             DropdownMenuItem(
                 text = { Text(if (ar) "تسريع التصميم للماكينة الحقيقية..." else "Machine Speed Optimizer...") },
                 onClick = { closeAndRun(onShowSpeedOptimizeDialog) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "إدارة المقص (إضافة / إزالة / تلقائي)..." else "Trim Manager (Add / Remove / Auto)...") },
+                onClick = { closeAndRun(onShowTrimManagerDialog) }
             )
             DropdownMenuItem(
                 text = { Text(if (ar) "إزالة الغرز الميتة والمقصات الوهمية..." else "Clean Dead Stitches & Phantom Trims...") },
@@ -468,6 +483,8 @@ fun StandardAndViewToolbar(
     onShowCleanStitchesDialog: () -> Unit,
     onShowLeadInJumpDialog: () -> Unit,
     onShowSpeedOptimizeDialog: () -> Unit,
+    onShowTrimManagerDialog: () -> Unit,
+    onShowWilcomProToolsDialog: () -> Unit,
     onStartEndAtLastStitch: () -> Unit
 ) {
     val ar = state.arabicUi
@@ -577,6 +594,18 @@ fun StandardAndViewToolbar(
             onClick = onShowSpeedOptimizeDialog
         )
         ToolbarChipBtn(
+            label = if (ar) "أدوات ويلكم" else "Wilcom Pro",
+            active = false,
+            tag = "toolbar_wilcom_pro_tools",
+            onClick = onShowWilcomProToolsDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "إدارة المقص ✂" else "Trims ✂",
+            active = state.activeTool == ToolMode.ADD_TRIM || state.activeTool == ToolMode.REMOVE_TRIM,
+            tag = "toolbar_trim_manager",
+            onClick = onShowTrimManagerDialog
+        )
+        ToolbarChipBtn(
             label = if (ar) "تنظيف الغرز" else "Clean Stitches",
             active = false,
             tag = "toolbar_clean_stitches",
@@ -642,7 +671,9 @@ fun LeftDigitizingToolbox(
             ToolMode.LETTERING to Icons.Default.TextFields,
             ToolMode.MONOGRAM to Icons.Default.Texture,
             ToolMode.ZOOM to Icons.Default.ZoomIn,
-            ToolMode.PAN_MEASURE to Icons.Default.OpenWith
+            ToolMode.PAN_MEASURE to Icons.Default.OpenWith,
+            ToolMode.ADD_TRIM to Icons.Default.ContentCut,
+            ToolMode.REMOVE_TRIM to Icons.Default.Clear
         )
 
         val ar = state.arabicUi
@@ -679,6 +710,8 @@ fun LeftDigitizingToolbox(
                         text = if (ar) {
                             when (tool) {
                                 ToolMode.SELECT_PART -> "جزء"
+                                ToolMode.ADD_TRIM -> "مقص+"
+                                ToolMode.REMOVE_TRIM -> "مقص-"
                                 else -> tool.labelAr.substringBefore(" ")
                             }
                         } else tool.shortcut,

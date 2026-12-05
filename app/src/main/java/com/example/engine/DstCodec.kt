@@ -24,16 +24,18 @@ object DstCodec {
         val out = ByteArrayOutputStream()
         val normalStitches = stitches.filter { it.kind != StitchKind.END }
 
+        val originX = if (startAtFirstPoint && normalStitches.isNotEmpty()) {
+            (normalStitches.first().x * 10f).roundToInt()
+        } else 0
+        val originY = if (startAtFirstPoint && normalStitches.isNotEmpty()) {
+            (-normalStitches.first().y * 10f).roundToInt()
+        } else 0
         var minX = 0
         var maxX = 0
         var minY = 0
         var maxY = 0
-        var curX = if (startAtFirstPoint && normalStitches.isNotEmpty()) {
-            (normalStitches.first().x * 10f).roundToInt()
-        } else 0
-        var curY = if (startAtFirstPoint && normalStitches.isNotEmpty()) {
-            (-normalStitches.first().y * 10f).roundToInt()
-        } else 0
+        var curX = originX
+        var curY = originY
 
         val body = ByteArrayOutputStream()
         var lastColor = normalStitches.firstOrNull()?.colorIndex ?: 0
@@ -76,10 +78,12 @@ object DstCodec {
                 curY += stepY
                 dx -= stepX
                 dy -= stepY
-                minX = min(minX, curX)
-                maxX = max(maxX, curX)
-                minY = min(minY, curY)
-                maxY = max(maxY, curY)
+                val relStepX = curX - originX
+                val relStepY = curY - originY
+                minX = min(minX, relStepX)
+                maxX = max(maxX, relStepX)
+                minY = min(minY, relStepY)
+                maxY = max(maxY, relStepY)
                 emittedCount++
                 lastEmittedKind = StitchKind.JUMP
             }
@@ -87,10 +91,12 @@ object DstCodec {
             writeDstTriplet(body, dx, dy, isJump = pt.kind == StitchKind.JUMP || pt.kind == StitchKind.TRIM)
             curX += dx
             curY += dy
-            minX = min(minX, curX)
-            maxX = max(maxX, curX)
-            minY = min(minY, curY)
-            maxY = max(maxY, curY)
+            val relX = curX - originX
+            val relY = curY - originY
+            minX = min(minX, relX)
+            maxX = max(maxX, relX)
+            minY = min(minY, relY)
+            maxY = max(maxY, relY)
             emittedCount++
             lastEmittedKind = pt.kind
         }
@@ -380,21 +386,24 @@ object DstCodec {
         designName: String,
         stitches: List<StitchPoint>,
         colorStops: Int,
-        startAtFirstPoint: Boolean = false
+        startAtFirstPoint: Boolean = false,
+        trimBeforeColorChange: Boolean = true
     ): ByteArray {
         val out = ByteArrayOutputStream()
         val normalStitches = stitches.filter { it.kind != StitchKind.END }
 
+        val originX = if (startAtFirstPoint && normalStitches.isNotEmpty()) {
+            (normalStitches.first().x * 10f).roundToInt()
+        } else 0
+        val originY = if (startAtFirstPoint && normalStitches.isNotEmpty()) {
+            (-normalStitches.first().y * 10f).roundToInt()
+        } else 0
         var minX = 0
         var maxX = 0
         var minY = 0
         var maxY = 0
-        var curX = if (startAtFirstPoint && normalStitches.isNotEmpty()) {
-            (normalStitches.first().x * 10f).roundToInt()
-        } else 0
-        var curY = if (startAtFirstPoint && normalStitches.isNotEmpty()) {
-            (-normalStitches.first().y * 10f).roundToInt()
-        } else 0
+        var curX = originX
+        var curY = originY
 
         val body = ByteArrayOutputStream()
         var lastColor = normalStitches.firstOrNull()?.colorIndex ?: 0
@@ -412,13 +421,17 @@ object DstCodec {
         }
 
         for ((idx, pt) in normalStitches.withIndex()) {
-            if (pt.colorIndex != lastColor) {
+            val isColorSwitch = pt.colorIndex != lastColor
+            if (isColorSwitch) {
                 needleNumber = (needleNumber % 15) + 1
-                // Barudan trim + needle/color change
-                writeDsbRecord(0, 0, 0x07)
+                // Barudan optional trim (if not already emitted) + needle/color change
+                if (trimBeforeColorChange && lastEmittedKind != StitchKind.TRIM) {
+                    writeDsbRecord(0, 0, 0x07)
+                    emittedCount++
+                }
                 writeDsbRecord(0, 0, 0x08 + needleNumber)
                 lastColor = pt.colorIndex
-                emittedCount += 2
+                emittedCount++
                 lastEmittedKind = StitchKind.COLOR_CHANGE
             }
 
@@ -431,13 +444,17 @@ object DstCodec {
             if (idx > 0 && dx == 0 && dy == 0) {
                 val isDupNormal = pt.kind == StitchKind.NORMAL && lastEmittedKind == StitchKind.NORMAL
                 val isDupTravel = (pt.kind == StitchKind.TRIM || pt.kind == StitchKind.JUMP) &&
-                    (lastEmittedKind == StitchKind.TRIM || lastEmittedKind == StitchKind.JUMP)
+                    (lastEmittedKind == StitchKind.TRIM || lastEmittedKind == StitchKind.JUMP || lastEmittedKind == StitchKind.COLOR_CHANGE)
                 if (isDupNormal || isDupTravel) continue
             }
 
             if (pt.kind == StitchKind.TRIM) {
                 writeDsbRecord(0, 0, 0x07)
                 emittedCount++
+                if (dx == 0 && dy == 0) {
+                    lastEmittedKind = StitchKind.TRIM
+                    continue
+                }
             }
 
             // Split displacements larger than +/- 127 (12.7 mm) into jump steps
@@ -449,10 +466,12 @@ object DstCodec {
                 curY += stepY
                 dx -= stepX
                 dy -= stepY
-                minX = min(minX, curX)
-                maxX = max(maxX, curX)
-                minY = min(minY, curY)
-                maxY = max(maxY, curY)
+                val relStepX = curX - originX
+                val relStepY = curY - originY
+                minX = min(minX, relStepX)
+                maxX = max(maxX, relStepX)
+                minY = min(minY, relStepY)
+                maxY = max(maxY, relStepY)
                 emittedCount++
                 lastEmittedKind = StitchKind.JUMP
             }
@@ -464,10 +483,12 @@ object DstCodec {
             writeDsbRecord(dx, dy, cmd)
             curX += dx
             curY += dy
-            minX = min(minX, curX)
-            maxX = max(maxX, curX)
-            minY = min(minY, curY)
-            maxY = max(maxY, curY)
+            val relX = curX - originX
+            val relY = curY - originY
+            minX = min(minX, relX)
+            maxX = max(maxX, relX)
+            minY = min(minY, relY)
+            maxY = max(maxY, relY)
             emittedCount++
             lastEmittedKind = pt.kind
         }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,10 +64,12 @@ import com.example.model.LeadInJumpDirection
 import com.example.model.LetteringCurve
 import com.example.model.LetteringFontStyle
 import com.example.model.MachineStartDirection
+import com.example.model.QuickStitchPreset
 import com.example.model.RectMm
 import com.example.model.StartEndMode
 import com.example.model.StitchType
 import com.example.model.ThreadColor
+import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCobalt
 import com.example.ui.theme.StudioHoopRed
 import com.example.ui.theme.StudioSelectGreen
@@ -859,8 +862,31 @@ fun MachineStartPathDialog(
 
                 HorizontalDivider()
 
+                val lockedDir = doc.lockedStartDirection
+                if (lockedDir != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioSelectGreen.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = StudioSelectGreen, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = if (arabicUi) "مثبت حالياً: ${lockedDir.labelAr}" else "Locked Start: ${lockedDir.label}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = StudioSelectGreen
+                            )
+                        }
+                    }
+                }
+
                 MachineStartDirection.entries.forEach { dir ->
                     val isTop = dir == MachineStartDirection.TOP_TO_BOTTOM
+                    val isSelected = doc.lockedStartDirection == dir
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -870,7 +896,14 @@ fun MachineStartPathDialog(
                                 onDismiss()
                             }
                             .testTag("machine_dir_${dir.name.lowercase()}"),
-                        color = if (isTop) StudioSelectGreen.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+                        color = when {
+                            isSelected -> StudioSelectGreen.copy(alpha = 0.24f)
+                            isTop -> StudioSelectGreen.copy(alpha = 0.14f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = if (isSelected) {
+                            androidx.compose.foundation.BorderStroke(1.2.dp, StudioSelectGreen)
+                        } else null
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -879,11 +912,14 @@ fun MachineStartPathDialog(
                             Text(
                                 text = if (arabicUi) dir.labelAr else dir.label,
                                 style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (isTop) FontWeight.Bold else FontWeight.Medium
+                                    fontWeight = if (isTop || isSelected) FontWeight.Bold else FontWeight.Medium
                                 ),
-                                color = if (isTop) StudioSelectGreen else MaterialTheme.colorScheme.onSurface,
+                                color = if (isTop || isSelected) StudioSelectGreen else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (isSelected) {
+                                Icon(Icons.Default.Check, contentDescription = null, tint = StudioSelectGreen, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -1918,6 +1954,541 @@ fun SpeedOptimizeDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(if (arabicUi) "إلغاء" else "Cancel") }
+        }
+    )
+}
+
+@Composable
+fun TrimManagerDialog(
+    doc: DesignDocument,
+    hasSelection: Boolean,
+    arabicUi: Boolean,
+    onPickTapTrimPoint: (addMode: Boolean) -> Unit,
+    onAddTrimManual: (wholeDesign: Boolean, includeColorChanges: Boolean) -> Unit,
+    onRemoveTrimManual: (wholeDesign: Boolean, disableColorChangeTrims: Boolean) -> Unit,
+    onApplyAutoTrimSettings: (trimOnColorChange: Boolean, addJumpThresholdMm: Float?, removeShortThresholdMm: Float?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val currentTrimCount = remember(doc) { StitchEngine.countDocumentTrims(doc) }
+    var trimOnColorChange by remember(doc.trimOnColorChange) { mutableStateOf(doc.trimOnColorChange) }
+    var addOnLongJump by remember { mutableStateOf(true) }
+    var jumpThresholdMm by remember { mutableFloatStateOf(3.0f) }
+    var removeShortTrims by remember { mutableStateOf(false) }
+    var shortThresholdMm by remember { mutableFloatStateOf(1.5f) }
+    var disableColorTrimsOnClear by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "إدارة المقص (إضافة / إزالة / تلقائي)" else "Trim Manager (Add / Remove / Auto)") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 470.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = StudioAmber.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCut, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (arabicUi) "عدد أوامر القص (✂) الحالية: $currentTrimCount" else "Active TRIM Commands: $currentTrimCount",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = if (arabicUi) {
+                                    "قص تغيير اللون: ${if (doc.trimOnColorChange) "مفعّل" else "معطّل"}"
+                                } else {
+                                    "Auto Trim on Color Change: ${if (doc.trimOnColorChange) "ON" else "OFF"}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // 1. Manual Add / Remove on Canvas or Objects
+                Text(
+                    text = if (arabicUi) "١. إضافة أو حذف مقص يدوياً:" else "1. Manual TRIM Insert / Remove:",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+
+                Button(
+                    onClick = {
+                        onPickTapTrimPoint(true)
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tap_add_trim_btn")
+                ) {
+                    Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (arabicUi) "إضافة مقص عند نقطة/غرزة بالضغط على الرسمة" else "Tap Stitch / Point on Canvas to Add TRIM")
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        onPickTapTrimPoint(false)
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tap_remove_trim_btn")
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (arabicUi) "حذف مقص معين بالضغط على علامة المقص بالرسمة" else "Tap TRIM Marker on Canvas to Remove")
+                }
+
+                if (hasSelection) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(
+                            onClick = { onAddTrimManual(false, true); onDismiss() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("add_trim_selected_btn")
+                        ) {
+                            Text(if (arabicUi) "إضافة للمحدد" else "Trim Selected", fontSize = 11.sp)
+                        }
+                        FilledTonalButton(
+                            onClick = { onRemoveTrimManual(false, false); onDismiss() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("remove_trim_selected_btn")
+                        ) {
+                            Text(if (arabicUi) "إزالة من المحدد" else "Untrim Selected", fontSize = 11.sp)
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilledTonalButton(
+                        onClick = { onAddTrimManual(true, true); onDismiss() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("add_trim_all_btn")
+                    ) {
+                        Text(if (arabicUi) "إضافة بين كل الأجزاء" else "Trim All Parts", fontSize = 11.sp)
+                    }
+                    Button(
+                        onClick = { onRemoveTrimManual(true, disableColorTrimsOnClear); onDismiss() },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("remove_trim_all_btn")
+                    ) {
+                        Text(if (arabicUi) "حذف كل المقصات" else "Clear All Trims", fontSize = 11.sp)
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "تعطيل القص عند تغيير اللون عند حذف الكل" else "Also disable color-change trims on Clear All",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = disableColorTrimsOnClear, onCheckedChange = { disableColorTrimsOnClear = it })
+                }
+
+                HorizontalDivider()
+
+                // 2. Auto Trim Control Rules
+                Text(
+                    text = if (arabicUi) "٢. التحكم التلقائي بالمقص:" else "2. Automatic TRIM Control:",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "إضافة مقص تلقائياً عند تغيير اللون" else "Auto TRIM on color change",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = trimOnColorChange,
+                        onCheckedChange = { trimOnColorChange = it },
+                        modifier = Modifier.testTag("auto_trim_color_switch")
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "إضافة مقص عند الانتقال لمسافة أطول من:" else "Add TRIM when jump distance exceeds:",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = addOnLongJump, onCheckedChange = { addOnLongJump = it })
+                }
+                if (addOnLongJump) {
+                    Text(
+                        text = if (arabicUi) "مسافة الانتقال: ${"%.1f".format(jumpThresholdMm)} مم" else "Jump threshold: ${"%.1f".format(jumpThresholdMm)} mm",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioCobalt
+                    )
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(2.0f, 3.0f, 5.0f, 8.0f, 10.0f).forEach { v ->
+                            ChoiceChip("${"%.1f".format(v)} مم", jumpThresholdMm == v) { jumpThresholdMm = v }
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (arabicUi) "إزالة القص القصير الأقصر من:" else "Remove short TRIMs shorter than:",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = removeShortTrims, onCheckedChange = { removeShortTrims = it })
+                }
+                if (removeShortTrims) {
+                    Text(
+                        text = if (arabicUi) "القص الأقصر من: ${"%.1f".format(shortThresholdMm)} مم" else "Strip short TRIM < ${"%.1f".format(shortThresholdMm)} mm",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioHoopRed
+                    )
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1.0f, 1.5f, 2.5f, 4.0f).forEach { v ->
+                            ChoiceChip("${"%.1f".format(v)} مم", shortThresholdMm == v) { shortThresholdMm = v }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onApplyAutoTrimSettings(
+                        trimOnColorChange,
+                        if (addOnLongJump) jumpThresholdMm else null,
+                        if (removeShortTrims) shortThresholdMm else null
+                    )
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
+                modifier = Modifier.testTag("confirm_auto_trim_btn")
+            ) {
+                Text(if (arabicUi) "تطبيق التلقائي" else "Apply Auto Trims")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إغلاق" else "Close") }
+        }
+    )
+}
+
+@Composable
+fun WilcomProToolsDialog(
+    doc: DesignDocument,
+    hasSelection: Boolean,
+    arabicUi: Boolean,
+    onObjectSelect: () -> Unit,
+    onClosestJoin: (wholeDesign: Boolean, keepColors: Boolean) -> Unit,
+    onRemoveOverlaps: (wholeDesign: Boolean) -> Unit,
+    onTieInOut: (wholeDesign: Boolean, enable: Boolean) -> Unit,
+    onPullComp: (wholeDesign: Boolean, pullCompMm: Float) -> Unit,
+    onAutoUnderlay: (wholeDesign: Boolean, enable: Boolean) -> Unit,
+    onAutoFitHoop: () -> Unit,
+    onConnectPathsNoTrim: (wholeDesign: Boolean, connectDiffColors: Boolean) -> Unit,
+    onRestorePathsWithTrim: (wholeDesign: Boolean) -> Unit,
+    onOffsetChainOutline: (wholeDesign: Boolean, offsetMm: Float) -> Unit,
+    onSatinBorder: (wholeDesign: Boolean, offsetMm: Float, widthMm: Float) -> Unit,
+    onQuickConvertStitch: (wholeDesign: Boolean, preset: QuickStitchPreset, addChainBorder: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var wholeDesign by remember { mutableStateOf(!hasSelection) }
+    var keepColorGrouping by remember { mutableStateOf(true) }
+    var pullCompValue by remember { mutableFloatStateOf(0.35f) }
+    var borderOffsetMm by remember { mutableFloatStateOf(1.8f) }
+    var satinBorderWidthMm by remember { mutableFloatStateOf(2.8f) }
+    var connectAllColors by remember { mutableStateOf(false) }
+    var addChainBorderOnMoss by remember { mutableStateOf(true) }
+
+    val activeTieCount = remember(doc) { doc.objects.count { it.params.tieInOut } }
+    val bridgeCount = remember(doc) { doc.objects.count { it.groupId == "auto_connect_bridge" } }
+    val activeTrimCount = remember(doc) { StitchEngine.countDocumentTrims(doc) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.ContentCut, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(20.dp))
+                Text(
+                    text = if (arabicUi) "أدوات ويلكم الاحترافية (جودة وتجهيز الماكينة)" else "Wilcom Pro Tools (Quality & Machine Prep)",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 500.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Scope toggle
+                if (hasSelection) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChoiceChip(if (arabicUi) "كل التصميم" else "Whole Design", wholeDesign) { wholeDesign = true }
+                        ChoiceChip(if (arabicUi) "المحدد فقط" else "Selected Only", !wholeDesign) { wholeDesign = false }
+                    }
+                }
+
+                // Live Machine Prep Summary Card
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = StudioCobalt.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = if (arabicUi) {
+                                "غرز الأمان: $activeTieCount/${doc.objects.size} • المقصات: $activeTrimCount • جسور الربط: $bridgeCount"
+                            } else {
+                                "Tie-In/Out: $activeTieCount/${doc.objects.size} • Trims: $activeTrimCount • Bridges: $bridgeCount"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = StudioCobalt
+                        )
+                    }
+                }
+
+                // 1. Quality & Machine Prep Actions
+                Text(
+                    text = if (arabicUi) "١. جودة الغرز وتجهيز الماكينة:" else "1. Stitch Quality & Machine Prep:",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = { onObjectSelect(); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("pro_object_select")
+                    ) {
+                        Text(if (arabicUi) "تحديد كائن بلمسة" else "Object Select", fontSize = 11.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = { onAutoFitHoop(); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("pro_auto_fit_hoop")
+                    ) {
+                        Text(if (arabicUi) "ملاءمة داخل الطارة" else "Auto Fit Hoop", fontSize = 11.sp)
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = { onClosestJoin(wholeDesign, keepColorGrouping); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("pro_closest_join")
+                    ) {
+                        Text(if (arabicUi) "أقرب نقطة توصيل (Closest Join)" else "Closest Join", fontSize = 11.sp)
+                    }
+                    Button(
+                        onClick = { onRemoveOverlaps(wholeDesign); onDismiss() },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
+                        modifier = Modifier.weight(1f).testTag("pro_remove_overlaps")
+                    ) {
+                        Text(if (arabicUi) "إزالة التداخل (Remove)" else "Remove Overlaps", fontSize = 11.sp)
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Checkbox(checked = keepColorGrouping, onCheckedChange = { keepColorGrouping = it })
+                    Text(
+                        text = if (arabicUi) "حفظ ترتيب الألوان عند أقرب نقطة توصيل" else "Keep color grouping in Closest Join",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                // Tie-In / Tie-Off + Auto Underlay
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = { onTieInOut(wholeDesign, true); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("pro_tie_in_enable")
+                    ) {
+                        Text(if (arabicUi) "تثبيت غرز الأمان (Tie-In/Off)" else "Enable Tie-In/Off", fontSize = 11.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = { onTieInOut(wholeDesign, false); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("pro_tie_in_disable")
+                    ) {
+                        Text(if (arabicUi) "إيقاف غرز الأمان" else "Disable Tie-In/Off", fontSize = 11.sp)
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = { onAutoUnderlay(wholeDesign, true); onDismiss() },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
+                        modifier = Modifier.weight(1f).testTag("pro_auto_underlay")
+                    ) {
+                        Text(if (arabicUi) "بطانة تثبيت أوتوماتيك" else "Auto Underlay", fontSize = 11.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = { onAutoUnderlay(wholeDesign, false); onDismiss() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (arabicUi) "إزالة البطانة" else "Clear Underlay", fontSize = 11.sp)
+                    }
+                }
+
+                // Pull Compensation (+0.35 mm default)
+                Text(
+                    text = if (arabicUi) "تعويض شد القماش (Pull Comp): +${"%.2f".format(pullCompValue)} مم" else "Pull Comp: +${"%.2f".format(pullCompValue)} mm",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioCobalt
+                )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0.20f, 0.35f, 0.50f, 0.65f).forEach { v ->
+                        ChoiceChip("+${"%.2f".format(v)}", pullCompValue == v) { pullCompValue = v }
+                    }
+                }
+                Button(
+                    onClick = { onPullComp(wholeDesign, pullCompValue); onDismiss() },
+                    modifier = Modifier.fillMaxWidth().testTag("pro_pull_comp")
+                ) {
+                    Text(if (arabicUi) "تطبيق تعويض شد القماش (Pull Comp +${"%.2f".format(pullCompValue)})" else "Apply Pull Comp +${"%.2f".format(pullCompValue)} mm")
+                }
+
+                HorizontalDivider()
+
+                // 2. Connect Paths Without Trim / Restore Paths With Trim
+                Text(
+                    text = if (arabicUi) "٢. ربط وإرجاع المسارات والمقص:" else "2. Path Linking & Trims:",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Checkbox(checked = connectAllColors, onCheckedChange = { connectAllColors = it })
+                    Text(
+                        text = if (arabicUi) "ربط حتى بين الألوان المختلفة (دمج للون واحد بدون قص)" else "Also connect across different colors",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = { onConnectPathsNoTrim(wholeDesign, connectAllColors); onDismiss() },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
+                        modifier = Modifier.weight(1f).testTag("pro_connect_no_trim")
+                    ) {
+                        Text(if (arabicUi) "ربط المسارات بدون قص" else "Connect No Trim", fontSize = 11.sp)
+                    }
+                    Button(
+                        onClick = { onRestorePathsWithTrim(wholeDesign); onDismiss() },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioAmber),
+                        modifier = Modifier.weight(1f).testTag("pro_restore_with_trim")
+                    ) {
+                        Text(if (arabicUi) "إرجاع المسارات بالقص ✂" else "Restore With Trim ✂", color = Color.Black, fontSize = 11.sp)
+                    }
+                }
+
+                HorizontalDivider()
+
+                // 3. Borders: Offset Chain Outline & Satin Border
+                Text(
+                    text = if (arabicUi) "٣. إضافة برواز خارجي حول التصميم:" else "3. Outer Offset Borders:",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0.5f, 1.5f, 2.5f, 4.0f).forEach { off ->
+                        ChoiceChip(
+                            if (arabicUi) "بُعد ${"%.1f".format(off)} مم" else "Offset ${"%.1f".format(off)}mm",
+                            borderOffsetMm == off
+                        ) { borderOffsetMm = off }
+                    }
+                }
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(2.0f, 2.8f, 3.6f, 4.5f).forEach { w ->
+                        ChoiceChip(
+                            if (arabicUi) "سمك ${"%.1f".format(w)} مم" else "Width ${"%.1f".format(w)}mm",
+                            satinBorderWidthMm == w
+                        ) { satinBorderWidthMm = w }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = { onOffsetChainOutline(wholeDesign, borderOffsetMm); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("pro_offset_chain_outline")
+                    ) {
+                        Text(if (arabicUi) "برواز شنيط سلسلة (Offset Outline)" else "Offset Chain Outline", fontSize = 11.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = { onSatinBorder(wholeDesign, borderOffsetMm, satinBorderWidthMm); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("pro_satin_border")
+                    ) {
+                        Text(if (arabicUi) "برواز تطريز ساتان (Satin Border)" else "Satin Border", fontSize = 11.sp)
+                    }
+                }
+
+                HorizontalDivider()
+
+                // 4. Quick Design Stitch Type Converter (موس / سلسلة / موس + سلسلة / تاتامي / ساتان / رن)
+                Text(
+                    text = if (arabicUi) "٤. تحويل سريع لنوع غرزة التصميم:" else "4. Quick Stitch Type Converter:",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Checkbox(checked = addChainBorderOnMoss, onCheckedChange = { addChainBorderOnMoss = it })
+                    Text(
+                        text = if (arabicUi) "إضافة برواز سلسلة تلقائي حول الموس في وضع (موس + سلسلة)" else "Auto-wrap Moss fills with Chain outline in Moss+Chain",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.CHENILLE_MOSS, false); onDismiss() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                        modifier = Modifier.weight(1f).testTag("quick_stitch_moss")
+                    ) {
+                        Text(if (arabicUi) "موس" else "Moss", fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.CHENILLE_CHAIN, false); onDismiss() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D9488)),
+                        modifier = Modifier.weight(1f).testTag("quick_stitch_chain")
+                    ) {
+                        Text(if (arabicUi) "سلسلة" else "Chain", fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.MOSS_AND_CHAIN, addChainBorderOnMoss); onDismiss() },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioAmber),
+                        modifier = Modifier.weight(1.3f).testTag("quick_stitch_moss_chain")
+                    ) {
+                        Text(if (arabicUi) "موس + سلسلة" else "Moss + Chain", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.TATAMI, false); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("quick_stitch_tatami")
+                    ) {
+                        Text(if (arabicUi) "تاتامي" else "Tatami", fontSize = 11.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.SATIN, false); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("quick_stitch_satin")
+                    ) {
+                        Text(if (arabicUi) "ساتان" else "Satin", fontSize = 11.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.RUN, false); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("quick_stitch_run")
+                    ) {
+                        Text(if (arabicUi) "رن مفرد" else "Run", fontSize = 11.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إغلاق" else "Close") }
         }
     )
 }

@@ -27,7 +27,18 @@ enum class StitchType(val label: String, val labelAr: String) {
     TRIPLE_RUN("Triple Run", "رن ثلاثي"),
     ZIGZAG("Zigzag", "زجزاج"),
     MOTIF_RUN("Motif Run", "موتيف"),
-    APPLIQUE("Appliqué", "أبليكية")
+    APPLIQUE("Appliqué", "أبليكية"),
+    CHENILLE_MOSS("Chenille Moss", "موس (شنيط)"),
+    CHENILLE_CHAIN("Chenille Chain", "سلسلة (شنيط)")
+}
+
+enum class QuickStitchPreset(val label: String, val labelAr: String) {
+    CHENILLE_MOSS("Moss", "موس"),
+    CHENILLE_CHAIN("Chain", "سلسلة"),
+    MOSS_AND_CHAIN("Moss + Chain", "موس + سلسلة"),
+    TATAMI("Tatami", "تاتامي"),
+    SATIN("Satin", "ساتان"),
+    RUN("Run", "رن مفرد")
 }
 
 enum class UnderlayType(val label: String, val labelAr: String) {
@@ -77,7 +88,9 @@ enum class ToolMode(val label: String, val labelAr: String, val shortcut: String
     MONOGRAM("Monogram", "مونوجرام", "M"),
     ZOOM("Zoom", "زوم", "Z"),
     PAN_MEASURE("Pan / Ruler", "تحريك / قياس", "P"),
-    SET_MACHINE_START("Start Path", "بداية الماكينة", "B")
+    SET_MACHINE_START("Start Path", "بداية الماكينة", "B"),
+    ADD_TRIM("Add Trim", "إضافة مقص ✂", "X"),
+    REMOVE_TRIM("Remove Trim", "إزالة مقص", "Q")
 }
 
 enum class CanvasFabric(val label: String, val labelAr: String, val colorHex: Long, val gridAlpha: Float) {
@@ -184,7 +197,8 @@ data class StitchParams(
     val satinMaxWidthMm: Float = 7.0f,
     val borderWidthMm: Float = 2.6f,
     val reverseStitchPath: Boolean = false,
-    val minDeadStitchMm: Float = 0.0f
+    val minDeadStitchMm: Float = 0.0f,
+    val tieInOut: Boolean = false
 )
 
 data class RectMm(
@@ -229,6 +243,8 @@ data class DesignDocument(
     val startAnchor: PointMm? = null,
     val endAnchor: PointMm? = null,
     val leadInJumpOffsetMm: PointMm? = null,
+    val lockedStartDirection: MachineStartDirection? = null,
+    val trimOnColorChange: Boolean = true,
     val updatedAt: Long = System.currentTimeMillis(),
     val isDirty: Boolean = false
 ) {
@@ -318,14 +334,20 @@ data class DesignDocument(
         val visibleObjs = objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
         if (visibleObjs.isEmpty()) return emptyList()
         val body = mutableListOf<StitchPoint>()
+        var prevObj: EmbroideryObject? = null
         for ((idx, obj) in visibleObjs.withIndex()) {
-            if (idx > 0 && obj.trimBeforeEntry) {
+            val isColorSwitch = prevObj != null && prevObj.colorIndex != obj.colorIndex
+            val emitTrim = idx > 0 && (
+                obj.trimBeforeEntry || (isColorSwitch && trimOnColorChange)
+                )
+            if (emitTrim) {
                 val prevExit = body.lastOrNull()
                 if (prevExit != null) {
-                    body.add(StitchPoint(prevExit.x, prevExit.y, StitchKind.TRIM, obj.colorIndex))
+                    body.add(StitchPoint(prevExit.x, prevExit.y, StitchKind.TRIM, prevExit.colorIndex))
                 }
             }
             body.addAll(obj.cachedStitches)
+            prevObj = obj
         }
         val leadInJumps = buildLeadInJumpPoints()
         if (leadInJumps.isNotEmpty()) {
