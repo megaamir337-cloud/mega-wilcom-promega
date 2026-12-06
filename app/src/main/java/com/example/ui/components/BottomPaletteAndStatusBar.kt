@@ -44,6 +44,7 @@ import com.example.model.StartEndMode
 import com.example.ui.WilcomUiState
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCobalt
+import com.example.ui.theme.StudioSelectGreen
 import kotlin.math.roundToInt
 
 @Composable
@@ -229,6 +230,42 @@ fun BottomPaletteAndStatusBar(
                     )
                 }
                 StatusCell(if (ar) "غرز: ${doc.totalStitches}" else "Stitches: ${doc.totalStitches}")
+                val activeInner = state.activeInnerSelection
+                if (activeInner != null) {
+                    Surface(
+                        modifier = Modifier.testTag("status_selected_stitches_pill"),
+                        shape = RoundedCornerShape(4.dp),
+                        color = StudioSelectGreen.copy(alpha = 0.18f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, StudioSelectGreen.copy(alpha = 0.65f))
+                    ) {
+                        Text(
+                            text = if (ar) {
+                                "محدد داخلي: ${activeInner.selectedStitchCount} غرزة (-${"%.1f".format(activeInner.insetMm)} مم)"
+                            } else {
+                                "Inner Sel: ${activeInner.selectedStitchCount} st (-${"%.1f".format(activeInner.insetMm)} mm)"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = StudioSelectGreen,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                } else if (state.selectedObjectIds.isNotEmpty()) {
+                    val selectedCount = remember(doc.objects, state.selectedObjectIds) {
+                        doc.objects.filter { it.id in state.selectedObjectIds && it.visible }.sumOf { it.stitchCount }
+                    }
+                    Surface(
+                        modifier = Modifier.testTag("status_selected_stitches_pill"),
+                        shape = RoundedCornerShape(4.dp),
+                        color = StudioCobalt.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = if (ar) "محدد: $selectedCount غرزة" else "Selected: $selectedCount st",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = StudioCobalt,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 StatusCell(if (ar) "ألوان: ${doc.colorStops}" else "Colors: ${doc.colorStops}")
                 Surface(
                     modifier = Modifier

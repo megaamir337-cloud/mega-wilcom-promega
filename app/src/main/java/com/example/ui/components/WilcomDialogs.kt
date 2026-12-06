@@ -2193,6 +2193,7 @@ fun WilcomProToolsDialog(
     hasSelection: Boolean,
     arabicUi: Boolean,
     onObjectSelect: () -> Unit,
+    onAutoInnerStructure: () -> Unit = {},
     onClosestJoin: (wholeDesign: Boolean, keepColors: Boolean) -> Unit,
     onRemoveOverlaps: (wholeDesign: Boolean) -> Unit,
     onTieInOut: (wholeDesign: Boolean, enable: Boolean) -> Unit,
@@ -2277,11 +2278,17 @@ fun WilcomProToolsDialog(
                         Text(if (arabicUi) "تحديد كائن بلمسة" else "Object Select", fontSize = 11.sp)
                     }
                     FilledTonalButton(
-                        onClick = { onAutoFitHoop(); onDismiss() },
-                        modifier = Modifier.weight(1f).testTag("pro_auto_fit_hoop")
+                        onClick = { onAutoInnerStructure(); onDismiss() },
+                        modifier = Modifier.weight(1f).testTag("pro_auto_inner_structure")
                     ) {
-                        Text(if (arabicUi) "ملاءمة داخل الطارة" else "Auto Fit Hoop", fontSize = 11.sp)
+                        Text(if (arabicUi) "تحديد الهيكل ← داخلي" else "Auto Inner Select", fontSize = 11.sp)
                     }
+                }
+                FilledTonalButton(
+                    onClick = { onAutoFitHoop(); onDismiss() },
+                    modifier = Modifier.fillMaxWidth().testTag("pro_auto_fit_hoop")
+                ) {
+                    Text(if (arabicUi) "ملاءمة داخل الطارة (Auto Fit to Hoop)" else "Auto Fit Hoop", fontSize = 11.sp)
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

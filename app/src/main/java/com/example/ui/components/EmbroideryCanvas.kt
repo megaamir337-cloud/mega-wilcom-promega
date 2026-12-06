@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
@@ -52,6 +54,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -86,6 +89,7 @@ import com.example.model.StitchKind
 import com.example.model.StitchPoint
 import com.example.model.StitchType
 import com.example.model.ToolMode
+import com.example.selection.DesignAutoInnerSelection
 import com.example.ui.WilcomUiState
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StudioAmber
@@ -116,6 +120,7 @@ private enum class DragMode {
     DRAW_PRIMITIVE,
     ZOOM_BOX,
     SELECT_PART_BOX,
+    SELECT_STRUCTURE_BOX,
     MEASURE
 }
 
@@ -197,6 +202,12 @@ fun EmbroideryCanvasViewport(
     onZoomBox: (PointMm, PointMm, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
     onViewportMeasured: (Float, Float, Float) -> Unit = { _, _, _ -> },
     onSelectPartBox: (PointMm, PointMm) -> Unit = { _, _ -> },
+    onSelectStructureBox: (PointMm, PointMm) -> Unit = { _, _ -> },
+    onSelectWholeStructureAutoInner: () -> Unit = {},
+    onSetAutoInnerInsetMm: (Float?) -> Unit = {},
+    onIsolateInnerSelection: () -> Unit = {},
+    onDeleteInnerStitches: () -> Unit = {},
+    onDismissInnerSelection: () -> Unit = {},
     onDeleteSelected: () -> Unit = {},
     onBreakApartParts: () -> Unit = {},
     onToggleKeepLastStitch: () -> Unit = {},
@@ -271,6 +282,8 @@ fun EmbroideryCanvasViewport(
     var zoomBoxEndMm by remember { mutableStateOf<PointMm?>(null) }
     var partBoxStartMm by remember { mutableStateOf<PointMm?>(null) }
     var partBoxEndMm by remember { mutableStateOf<PointMm?>(null) }
+    var structBoxStartMm by remember { mutableStateOf<PointMm?>(null) }
+    var structBoxEndMm by remember { mutableStateOf<PointMm?>(null) }
     var activeReshapeObjId by remember { mutableStateOf<String?>(null) }
     var activeReshapeIsRailB by remember { mutableStateOf(false) }
     var activeReshapeNodeIdx by remember { mutableStateOf(-1) }
@@ -403,6 +416,9 @@ fun EmbroideryCanvasViewport(
                                                 latestBasePxPerMm
                                             )
                                         }
+                                        ToolMode.SELECT_STRUCTURE -> {
+                                            onSelectStructureBox(mm, mm)
+                                        }
                                         ToolMode.SELECT_PART -> {
                                             onSelectPartBox(mm, mm)
                                         }
@@ -461,6 +477,11 @@ fun EmbroideryCanvasViewport(
                                             dragMode = DragMode.ZOOM_BOX
                                             zoomBoxStartMm = mm
                                             zoomBoxEndMm = mm
+                                        }
+                                        ToolMode.SELECT_STRUCTURE -> {
+                                            dragMode = DragMode.SELECT_STRUCTURE_BOX
+                                            structBoxStartMm = mm
+                                            structBoxEndMm = mm
                                         }
                                         ToolMode.SELECT_PART -> {
                                             val sel = s.selectedObject
@@ -543,7 +564,9 @@ fun EmbroideryCanvasViewport(
                                                             dragMode = DragMode.MOVE
                                                             onCommitDragUndo()
                                                         } else {
-                                                            dragMode = DragMode.NONE
+                                                            dragMode = DragMode.SELECT_STRUCTURE_BOX
+                                                            structBoxStartMm = mm
+                                                            structBoxEndMm = mm
                                                         }
                                                     }
                                                 }
@@ -556,7 +579,9 @@ fun EmbroideryCanvasViewport(
                                                     dragMode = DragMode.MOVE
                                                     onCommitDragUndo()
                                                 } else {
-                                                    dragMode = DragMode.NONE
+                                                    dragMode = DragMode.SELECT_STRUCTURE_BOX
+                                                    structBoxStartMm = mm
+                                                    structBoxEndMm = mm
                                                 }
                                             }
                                         }
@@ -611,6 +636,9 @@ fun EmbroideryCanvasViewport(
                                         DragMode.SELECT_PART_BOX -> {
                                             partBoxEndMm = mm
                                         }
+                                        DragMode.SELECT_STRUCTURE_BOX -> {
+                                            structBoxEndMm = mm
+                                        }
                                         DragMode.MEASURE -> {
                                             onMeasureSegment(s.measureStart, mm)
                                         }
@@ -649,6 +677,14 @@ fun EmbroideryCanvasViewport(
                                         }
                                         partBoxStartMm = null
                                         partBoxEndMm = null
+                                    } else if (dragMode == DragMode.SELECT_STRUCTURE_BOX) {
+                                        val ss = structBoxStartMm
+                                        val se = structBoxEndMm
+                                        if (ss != null && se != null) {
+                                            onSelectStructureBox(ss, se)
+                                        }
+                                        structBoxStartMm = null
+                                        structBoxEndMm = null
                                     }
                                     dragMode = DragMode.NONE
                                 },
@@ -659,6 +695,8 @@ fun EmbroideryCanvasViewport(
                                     zoomBoxEndMm = null
                                     partBoxStartMm = null
                                     partBoxEndMm = null
+                                    structBoxStartMm = null
+                                    structBoxEndMm = null
                                     dragMode = DragMode.NONE
                                 }
                             )
@@ -812,6 +850,17 @@ fun EmbroideryCanvasViewport(
                         }
                     }
 
+                    // 5b. Auto Inner Selection (Outer Structure Frame + Inward Inner Frame + Highlighted Stitches)
+                    val activeInner = state.activeInnerSelection
+                    if (activeInner != null && !state.slowRedraw.active && state.activeTool != ToolMode.RESHAPE) {
+                        drawAutoInnerSelectionOverlay(
+                            inner = activeInner,
+                            arabicUi = state.arabicUi,
+                            mmToPx = ::mmToPx,
+                            textMeasurer = textMeasurer
+                        )
+                    }
+
                     // 6. Active Digitizing Draft Preview
                     if (state.draftPoints.isNotEmpty() || state.draftColumnPairs.isNotEmpty() || state.pendingLeftPoint != null) {
                         drawDraftOverlay(state, ::mmToPx)
@@ -859,6 +908,25 @@ fun EmbroideryCanvasViewport(
                             topLeft = ptl,
                             size = Size(pbr.x - ptl.x, pbr.y - ptl.y),
                             style = Stroke(width = 2.4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 5f)))
+                        )
+                    }
+
+                    // 7d. Structure Marquee Box Preview ("تحديد الهيكل")
+                    val sbs = structBoxStartMm
+                    val sbe = structBoxEndMm
+                    if (sbs != null && sbe != null) {
+                        val stl = mmToPx(PointMm(min(sbs.x, sbe.x), min(sbs.y, sbe.y)))
+                        val sbr = mmToPx(PointMm(max(sbs.x, sbe.x), max(sbs.y, sbe.y)))
+                        drawRect(
+                            color = StudioCobalt.copy(alpha = 0.14f),
+                            topLeft = stl,
+                            size = Size(sbr.x - stl.x, sbr.y - stl.y)
+                        )
+                        drawRect(
+                            color = StudioCobalt,
+                            topLeft = stl,
+                            size = Size(sbr.x - stl.x, sbr.y - stl.y),
+                            style = Stroke(width = 2.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 5f)))
                         )
                     }
 
@@ -1251,6 +1319,136 @@ fun EmbroideryCanvasViewport(
                                 modifier = Modifier.height(34.dp)
                             ) {
                                 Text(if (ar) "إنهاء" else "Done", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                } else if (state.activeInnerSelection != null && !state.slowRedraw.active) {
+                    val ar = state.arabicUi
+                    val inner = state.activeInnerSelection
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .testTag("auto_inner_floating_bar"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 8.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CropFree,
+                                contentDescription = null,
+                                tint = StudioSelectGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (ar) {
+                                    "داخلي تلقائي: ${inner.selectedStitchCount} غرزة (-${"%.1f".format(inner.insetMm)} مم)"
+                                } else {
+                                    "Auto Inner: ${inner.selectedStitchCount} st (-${"%.1f".format(inner.insetMm)} mm)"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = StudioSelectGreen
+                            )
+
+                            val insetPresets: List<Pair<String, Float?>> = listOf(
+                                (if (ar) "تلقائي" else "Auto") to null,
+                                "2mm" to 2.0f,
+                                "4mm" to 4.0f,
+                                "6mm" to 6.0f,
+                                "10mm" to 10.0f
+                            )
+                            for ((label, valMm) in insetPresets) {
+                                val selectedChip = state.autoInnerInsetMm == valMm
+                                FilledTonalButton(
+                                    onClick = { onSetAutoInnerInsetMm(valMm) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (selectedChip) StudioSelectGreen else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (selectedChip) Color.White else MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(label, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+
+                            Button(
+                                onClick = onIsolateInnerSelection,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .testTag("isolate_inner_part_btn")
+                            ) {
+                                Text(if (ar) "فصل الداخلي" else "Isolate Inner", style = MaterialTheme.typography.labelSmall)
+                            }
+
+                            Button(
+                                onClick = onDeleteInnerStitches,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .testTag("delete_inner_stitches_btn")
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "حذف الداخلي" else "Delete Inner", style = MaterialTheme.typography.labelSmall)
+                            }
+
+                            FilledTonalButton(
+                                onClick = onDismissInnerSelection,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .testTag("dismiss_inner_selection_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = if (ar) "إغلاق التحديد الداخلي" else "Dismiss inner selection",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                } else if (state.activeTool == ToolMode.SELECT_STRUCTURE) {
+                    val ar = state.arabicUi
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .testTag("select_structure_floating_bar"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (ar) "حدد الهيكل الخارجي (ضغط أو سحب إطار) للتحديد الداخلي التلقائي" else "Tap or drag outer structure frame for auto inner selection",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = onSelectWholeStructureAutoInner,
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("select_whole_structure_btn")
+                            ) {
+                                Text(if (ar) "تحديد كامل الهيكل" else "Select Full Structure", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -2113,6 +2311,156 @@ private fun DrawScope.drawSelectionOverlay(
     drawLine(StudioCobalt, topCenter, rotHandle, strokeWidth = 1.6f)
     drawCircle(StudioCobalt, radius = 6.5f, center = rotHandle)
     drawCircle(Color.White, radius = 3.2f, center = rotHandle)
+}
+
+private fun DrawScope.drawAutoInnerSelectionOverlay(
+    inner: DesignAutoInnerSelection,
+    arabicUi: Boolean,
+    mmToPx: (PointMm) -> Offset,
+    textMeasurer: TextMeasurer
+) {
+    val outer = inner.outerBoundsMm
+    val oTl = mmToPx(PointMm(outer.left, outer.top))
+    val oBr = mmToPx(PointMm(outer.right, outer.bottom))
+    val oW = (oBr.x - oTl.x).coerceAtLeast(1f)
+    val oH = (oBr.y - oTl.y).coerceAtLeast(1f)
+
+    // 1. الإطار الخارجي (تحديد الهيكل)
+    drawRect(
+        color = StudioCobalt,
+        topLeft = oTl,
+        size = Size(oW, oH),
+        style = Stroke(width = 2.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f)))
+    )
+    // زوايا تأكيد الإطار الخارجي
+    val bracketLen = min(14f, min(oW, oH) * 0.25f).coerceAtLeast(6f)
+    drawLine(StudioCobalt, oTl, Offset(oTl.x + bracketLen, oTl.y), strokeWidth = 3.2f)
+    drawLine(StudioCobalt, oTl, Offset(oTl.x, oTl.y + bracketLen), strokeWidth = 3.2f)
+    drawLine(StudioCobalt, Offset(oBr.x, oTl.y), Offset(oBr.x - bracketLen, oTl.y), strokeWidth = 3.2f)
+    drawLine(StudioCobalt, Offset(oBr.x, oTl.y), Offset(oBr.x, oTl.y + bracketLen), strokeWidth = 3.2f)
+    drawLine(StudioCobalt, Offset(oTl.x, oBr.y), Offset(oTl.x + bracketLen, oBr.y), strokeWidth = 3.2f)
+    drawLine(StudioCobalt, Offset(oTl.x, oBr.y), Offset(oTl.x, oBr.y - bracketLen), strokeWidth = 3.2f)
+    drawLine(StudioCobalt, oBr, Offset(oBr.x - bracketLen, oBr.y), strokeWidth = 3.2f)
+    drawLine(StudioCobalt, oBr, Offset(oBr.x, oBr.y - bracketLen), strokeWidth = 3.2f)
+
+    // 2. تمييز الغرز المحددة داخل النطاق الداخلي بدون أي بطء
+    val coords = inner.selectedPreviewPointsMm
+    if (coords.size >= 2) {
+        val pts = ArrayList<Offset>(coords.size / 2)
+        var i = 0
+        while (i + 1 < coords.size) {
+            pts.add(mmToPx(PointMm(coords[i], coords[i + 1])))
+            i += 2
+        }
+        drawPoints(
+            points = pts,
+            pointMode = PointMode.Points,
+            color = StudioSelectGreen.copy(alpha = 0.80f),
+            strokeWidth = 5.0f,
+            cap = StrokeCap.Round
+        )
+    }
+
+    // 3. الإطار الداخلي (التحديد الداخلي التلقائي)
+    val innerRect = inner.innerBoundsMm
+    val iTl = mmToPx(PointMm(innerRect.left, innerRect.top))
+    val iBr = mmToPx(PointMm(innerRect.right, innerRect.bottom))
+    val iW = (iBr.x - iTl.x).coerceAtLeast(1f)
+    val iH = (iBr.y - iTl.y).coerceAtLeast(1f)
+
+    val innerPath = Path()
+    if (inner.innerPathMm.isNotEmpty()) {
+        val firstPx = mmToPx(inner.innerPathMm.first())
+        innerPath.moveTo(firstPx.x, firstPx.y)
+        for (idx in 1 until inner.innerPathMm.size) {
+            val ptPx = mmToPx(inner.innerPathMm[idx])
+            innerPath.lineTo(ptPx.x, ptPx.y)
+        }
+    } else {
+        innerPath.moveTo(iTl.x, iTl.y)
+        innerPath.lineTo(iBr.x, iTl.y)
+        innerPath.lineTo(iBr.x, iBr.y)
+        innerPath.lineTo(iTl.x, iBr.y)
+        innerPath.close()
+    }
+
+    drawRect(
+        color = StudioSelectGreen.copy(alpha = 0.10f),
+        topLeft = iTl,
+        size = Size(iW, iH)
+    )
+    drawPath(
+        path = innerPath,
+        color = Color.Black.copy(alpha = 0.36f),
+        style = Stroke(width = 4.2f)
+    )
+    drawPath(
+        path = innerPath,
+        color = StudioSelectGreen,
+        style = Stroke(width = 2.4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 4f)))
+    )
+
+    // زوايا صلبة خضراء للإطار الداخلي + سهم/خط إزاحة للداخل بالمليمتر
+    val iBracket = min(11f, min(iW, iH) * 0.28f).coerceAtLeast(4f)
+    drawLine(StudioSelectGreen, iTl, Offset(iTl.x + iBracket, iTl.y), strokeWidth = 3.0f)
+    drawLine(StudioSelectGreen, iTl, Offset(iTl.x, iTl.y + iBracket), strokeWidth = 3.0f)
+    drawLine(StudioSelectGreen, Offset(iBr.x, iTl.y), Offset(iBr.x - iBracket, iTl.y), strokeWidth = 3.0f)
+    drawLine(StudioSelectGreen, Offset(iBr.x, iTl.y), Offset(iBr.x, iTl.y + iBracket), strokeWidth = 3.0f)
+    drawLine(StudioSelectGreen, Offset(iTl.x, iBr.y), Offset(iTl.x + iBracket, iBr.y), strokeWidth = 3.0f)
+    drawLine(StudioSelectGreen, Offset(iTl.x, iBr.y), Offset(iTl.x, iBr.y - iBracket), strokeWidth = 3.0f)
+    drawLine(StudioSelectGreen, iBr, Offset(iBr.x - iBracket, iBr.y), strokeWidth = 3.0f)
+    drawLine(StudioSelectGreen, iBr, Offset(iBr.x, iBr.y - iBracket), strokeWidth = 3.0f)
+
+    // خط توضيحي لمقدار الإزاحة للداخل بين الإطار الخارجي والداخلي
+    if (inner.insetMm > 0.2f && iTl.x - oTl.x >= 4f) {
+        val midY = iTl.y + iH * 0.5f
+        drawLine(StudioAmber, Offset(oTl.x, midY), Offset(iTl.x, midY), strokeWidth = 2.0f)
+        drawCircle(StudioAmber, radius = 3.0f, center = Offset(oTl.x, midY))
+        drawCircle(StudioSelectGreen, radius = 3.0f, center = Offset(iTl.x, midY))
+    }
+
+    // شارة الإطار الخارجي
+    val outerBadge = if (arabicUi) {
+        "الهيكل: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} مم"
+    } else {
+        "Outer: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} mm"
+    }
+    val outerLayout = textMeasurer.measure(
+        text = outerBadge,
+        style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+    )
+    val oBadgeW = outerLayout.size.width + 12f
+    val oBadgeH = outerLayout.size.height + 6f
+    val oBadgeTop = (oTl.y - oBadgeH - 4f).coerceAtLeast(4f)
+    drawRoundRect(
+        color = StudioCobalt.copy(alpha = 0.92f),
+        topLeft = Offset(oTl.x, oBadgeTop),
+        size = Size(oBadgeW, oBadgeH),
+        cornerRadius = CornerRadius(6f, 6f)
+    )
+    drawText(outerLayout, topLeft = Offset(oTl.x + 6f, oBadgeTop + 3f))
+
+    // شارة التحديد الداخلي مع عدد الغرز والإزاحة
+    val innerBadge = if (arabicUi) {
+        "داخلي -${"%.1f".format(inner.insetMm)} مم • ${inner.selectedStitchCount} غرزة"
+    } else {
+        "Inner -${"%.1f".format(inner.insetMm)} mm • ${inner.selectedStitchCount} st"
+    }
+    val innerLayout = textMeasurer.measure(
+        text = innerBadge,
+        style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    )
+    val iBadgeW = innerLayout.size.width + 12f
+    val iBadgeH = innerLayout.size.height + 6f
+    val iBadgeLeft = (iTl.x + (iW - iBadgeW) * 0.5f).coerceAtLeast(4f)
+    val iBadgeTop = (iTl.y + 4f).coerceAtMost((iBr.y - iBadgeH - 2f).coerceAtLeast(4f))
+    drawRoundRect(
+        color = StudioSelectGreen.copy(alpha = 0.94f),
+        topLeft = Offset(iBadgeLeft, iBadgeTop),
+        size = Size(iBadgeW, iBadgeH),
+        cornerRadius = CornerRadius(6f, 6f)
+    )
+    drawText(innerLayout, topLeft = Offset(iBadgeLeft + 6f, iBadgeTop + 3f))
 }
 
 private fun DrawScope.drawReshapeOverlay(

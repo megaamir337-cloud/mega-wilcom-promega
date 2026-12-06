@@ -297,6 +297,9 @@ fun WilcomStudioScreen(
                 },
                 onToggleSlowRedraw = { viewModel.toggleSlowRedraw() },
                 onShowZoomDialog = { showZoomDialog = true },
+                onSelectStructureTool = { viewModel.selectTool(ToolMode.SELECT_STRUCTURE) },
+                onSelectWholeStructureAutoInner = { viewModel.selectWholeStructureAutoInner() },
+                onToggleAutoInnerSelection = { viewModel.toggleAutoInnerSelection() },
                 onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
                 onBreakApartParts = { viewModel.breakApartIntoParts() },
                 onConvertStitchType = { st -> viewModel.updateSelectedStitchParams { it.copy(stitchType = st) } },
@@ -364,6 +367,8 @@ fun WilcomStudioScreen(
                 onZoomOut = { viewModel.zoomOut() },
                 onZoomFit = { viewModel.zoomToFit() },
                 onShowZoomDialog = { showZoomDialog = true },
+                onSelectStructureTool = { viewModel.selectTool(ToolMode.SELECT_STRUCTURE) },
+                onToggleAutoInnerSelection = { viewModel.toggleAutoInnerSelection() },
                 onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
                 onBreakApartParts = { viewModel.breakApartIntoParts() },
                 onShowThinDensityDialog = {
@@ -438,6 +443,14 @@ fun WilcomStudioScreen(
                             onSelectPartBox = { p1, p2 ->
                                 viewModel.selectOrIsolatePartInRect(p1, p2)
                             },
+                            onSelectStructureBox = { p1, p2 ->
+                                viewModel.selectStructureInRect(p1, p2)
+                            },
+                            onSelectWholeStructureAutoInner = { viewModel.selectWholeStructureAutoInner() },
+                            onSetAutoInnerInsetMm = { viewModel.setAutoInnerInsetMm(it) },
+                            onIsolateInnerSelection = { viewModel.isolateInnerSelectionAsPart() },
+                            onDeleteInnerStitches = { viewModel.deleteInnerSelectedStitches() },
+                            onDismissInnerSelection = { viewModel.dismissInnerSelection() },
                             onDeleteSelected = { viewModel.deleteSelected() },
                             onBreakApartParts = { viewModel.breakApartIntoParts() },
                             onToggleKeepLastStitch = { viewModel.toggleKeepStartEndAtLastStitch() },
@@ -826,6 +839,7 @@ fun WilcomStudioScreen(
             hasSelection = state.selectedObjectIds.isNotEmpty(),
             arabicUi = state.arabicUi,
             onObjectSelect = { viewModel.activateObjectSelectMode() },
+            onAutoInnerStructure = { viewModel.selectWholeStructureAutoInner() },
             onClosestJoin = { whole, keepColors -> viewModel.applyClosestJoin(whole, keepColors) },
             onRemoveOverlaps = { whole -> viewModel.removeOverlaps(whole) },
             onTieInOut = { whole, enable -> viewModel.applyTieInOut(whole, enable) },

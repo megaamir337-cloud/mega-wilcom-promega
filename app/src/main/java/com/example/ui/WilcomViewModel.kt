@@ -34,6 +34,8 @@ import com.example.model.TatamiPattern
 import com.example.model.ThreadColor
 import com.example.model.ToolMode
 import com.example.model.UnderlayType
+import com.example.selection.DesignAutoInnerSelection
+import com.example.selection.WilcomStudioAutoInnerEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -102,6 +104,10 @@ data class WilcomUiState(
     val showBackdrop: Boolean = true,
     val machineFormat: MachineFormat = MachineFormat.DST,
     val arabicUi: Boolean = true,
+    val autoInnerSelectionEnabled: Boolean = true,
+    val autoInnerInsetMm: Float? = null,
+    val activeOuterClipBoundsMm: RectMm? = null,
+    val activeInnerSelection: DesignAutoInnerSelection? = null,
     val statusMessage: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false
@@ -126,6 +132,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     private val undoStacks = mutableMapOf<String, ArrayDeque<DesignDocument>>()
     private val redoStacks = mutableMapOf<String, ArrayDeque<DesignDocument>>()
     private var playbackJob: Job? = null
+    private var autoInnerJob: Job? = null
     private var nextDesignCounter = 2
     private var viewportWidthPx: Float = 800f
     private var viewportHeightPx: Float = 800f
@@ -173,6 +180,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 canRedo = true
             )
         }
+        if (_uiState.value.activeInnerSelection != null) {
+            refreshAutoInnerSelection(clearClip = true)
+        }
     }
 
     fun redo() {
@@ -189,6 +199,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 canUndo = true,
                 canRedo = rStack.isNotEmpty()
             )
+        }
+        if (_uiState.value.activeInnerSelection != null) {
+            refreshAutoInnerSelection(clearClip = true)
         }
     }
 
@@ -237,18 +250,34 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 additive -> if (id in state.selectedObjectIds) state.selectedObjectIds - id else state.selectedObjectIds + id
                 else -> setOf(id)
             }
-            state.copy(selectedObjectIds = next)
+            state.copy(
+                selectedObjectIds = next,
+                activeOuterClipBoundsMm = null,
+                activeInnerSelection = if (next.isEmpty()) null else state.activeInnerSelection
+            )
         }
+        refreshAutoInnerSelection(clearClip = true)
     }
 
     fun selectAll() {
         _uiState.update { state ->
-            state.copy(selectedObjectIds = state.activeDoc.objects.filter { it.visible }.map { it.id }.toSet())
+            state.copy(
+                selectedObjectIds = state.activeDoc.objects.filter { it.visible }.map { it.id }.toSet(),
+                activeOuterClipBoundsMm = null
+            )
         }
+        refreshAutoInnerSelection(clearClip = true)
     }
 
     fun deselectAll() {
-        _uiState.update { it.copy(selectedObjectIds = emptySet()) }
+        autoInnerJob?.cancel()
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = emptySet(),
+                activeOuterClipBoundsMm = null,
+                activeInnerSelection = null
+            )
+        }
     }
 
     fun updateCursorMm(pt: PointMm) {
@@ -612,6 +641,39 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
+        _uiState.update { st ->
+            val curInner = st.activeInnerSelection ?: return@update st
+            val shiftedPreview = curInner.selectedPreviewPointsMm.copyOf().apply {
+                var idx = 0
+                while (idx + 1 < size) {
+                    this[idx] += dx
+                    this[idx + 1] += dy
+                    idx += 2
+                }
+            }
+            val shiftedClip = st.activeOuterClipBoundsMm?.let {
+                RectMm(it.left + dx, it.top + dy, it.right + dx, it.bottom + dy)
+            }
+            st.copy(
+                activeOuterClipBoundsMm = shiftedClip,
+                activeInnerSelection = curInner.copy(
+                    outerBoundsMm = RectMm(
+                        curInner.outerBoundsMm.left + dx,
+                        curInner.outerBoundsMm.top + dy,
+                        curInner.outerBoundsMm.right + dx,
+                        curInner.outerBoundsMm.bottom + dy
+                    ),
+                    innerBoundsMm = RectMm(
+                        curInner.innerBoundsMm.left + dx,
+                        curInner.innerBoundsMm.top + dy,
+                        curInner.innerBoundsMm.right + dx,
+                        curInner.innerBoundsMm.bottom + dy
+                    ),
+                    innerPathMm = curInner.innerPathMm.map { pt -> PointMm(pt.x + dx, pt.y + dy) },
+                    selectedPreviewPointsMm = shiftedPreview
+                )
+            )
+        }
     }
 
     fun commitUndoSnapshotBeforeDrag() {
@@ -631,6 +693,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
+        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
     }
 
     fun rotateSelected(deltaDeg: Float, pivot: PointMm? = null, recordUndo: Boolean = true) {
@@ -647,6 +710,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
+        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
     }
 
     fun mirrorSelected(horizontal: Boolean) {
@@ -662,6 +726,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
+        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
     }
 
     fun alignSelectedToHoop() {
@@ -835,6 +900,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 selectedObjectIds = emptySet(),
+                activeOuterClipBoundsMm = null,
+                activeInnerSelection = null,
                 statusMessage = when {
                     atLast && ar -> "تم حذف الجزء • البداية والنهاية على آخر غرزة"
                     atLast -> "Deleted part • Start & End kept at last stitch"
@@ -1064,11 +1131,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     // --- Tabs / Document Management ---
     fun newBlankDesignTab() {
         val blank = SampleDesigns.createBlankDesign(nextDesignCounter++)
+        autoInnerJob?.cancel()
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs + blank,
                 activeTabIndex = state.tabs.size,
                 selectedObjectIds = emptySet(),
+                activeOuterClipBoundsMm = null,
+                activeInnerSelection = null,
                 canUndo = false,
                 canRedo = false
             )
@@ -1077,11 +1147,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openFloralTemplateTab() {
         val floral = SampleDesigns.createFloralMotifTemplate()
+        autoInnerJob?.cancel()
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs + floral,
                 activeTabIndex = state.tabs.size,
                 selectedObjectIds = emptySet(),
+                activeOuterClipBoundsMm = null,
+                activeInnerSelection = null,
                 canUndo = false,
                 canRedo = false
             )
@@ -1092,10 +1165,13 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     fun switchTab(index: Int) {
         if (index in _uiState.value.tabs.indices) {
             val doc = _uiState.value.tabs[index]
+            autoInnerJob?.cancel()
             _uiState.update {
                 it.copy(
                     activeTabIndex = index,
                     selectedObjectIds = emptySet(),
+                    activeOuterClipBoundsMm = null,
+                    activeInnerSelection = null,
                     canUndo = undoStacks[doc.id]?.isNotEmpty() == true,
                     canRedo = redoStacks[doc.id]?.isNotEmpty() == true
                 )
@@ -1105,11 +1181,18 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closeTab(index: Int) {
+        autoInnerJob?.cancel()
         _uiState.update { state ->
             if (state.tabs.size <= 1) return@update state
             val newTabs = state.tabs.toMutableList().apply { removeAt(index) }
             val nextIdx = state.activeTabIndex.coerceAtMost(newTabs.lastIndex)
-            state.copy(tabs = newTabs, activeTabIndex = nextIdx, selectedObjectIds = emptySet())
+            state.copy(
+                tabs = newTabs,
+                activeTabIndex = nextIdx,
+                selectedObjectIds = emptySet(),
+                activeOuterClipBoundsMm = null,
+                activeInnerSelection = null
+            )
         }
     }
 
@@ -1134,15 +1217,23 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     fun loadSavedDesign(id: String) {
         viewModelScope.launch {
             val loaded = repository.loadDesign(id) ?: return@launch
+            autoInnerJob?.cancel()
             _uiState.update { state ->
                 val existing = state.tabs.indexOfFirst { it.id == loaded.id }
                 if (existing >= 0) {
-                    state.copy(activeTabIndex = existing, selectedObjectIds = emptySet())
+                    state.copy(
+                        activeTabIndex = existing,
+                        selectedObjectIds = emptySet(),
+                        activeOuterClipBoundsMm = null,
+                        activeInnerSelection = null
+                    )
                 } else {
                     state.copy(
                         tabs = state.tabs + loaded,
                         activeTabIndex = state.tabs.size,
-                        selectedObjectIds = emptySet()
+                        selectedObjectIds = emptySet(),
+                        activeOuterClipBoundsMm = null,
+                        activeInnerSelection = null
                     )
                 }
             }
@@ -2426,6 +2517,328 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                             "Quick converted stitch type to: ${preset.label}"
                         }
                     )
+                }
+            }
+        }
+    }
+
+    // --- Auto Inner Selection ("تحديد الهيكل ← تحديد داخلي تلقائي") ---
+    fun selectStructureInRect(p1: PointMm, p2: PointMm) {
+        val state = _uiState.value
+        val doc = state.activeDoc
+        val ar = state.arabicUi
+        val rect = RectMm(
+            left = min(p1.x, p2.x),
+            top = min(p1.y, p2.y),
+            right = max(p1.x, p2.x),
+            bottom = max(p1.y, p2.y)
+        )
+        val isSingleTap = rect.width < 2.2f && rect.height < 2.2f
+        if (isSingleTap) {
+            val tapPt = PointMm((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f)
+            val hit = doc.objects.asReversed().firstOrNull {
+                StitchEngine.hitTest(it, tapPt, toleranceMm = 4.5f)
+            }
+            if (hit == null) {
+                deselectAll()
+                return
+            }
+            _uiState.update {
+                it.copy(
+                    selectedObjectIds = setOf(hit.id),
+                    activeOuterClipBoundsMm = null,
+                    autoInnerSelectionEnabled = true
+                )
+            }
+            refreshAutoInnerSelection(clearClip = true, announceStatus = true)
+            return
+        }
+
+        val matchingIds = LinkedHashSet<String>()
+        for (obj in doc.objects) {
+            if (!obj.visible || obj.cachedStitches.isEmpty()) continue
+            val b = StitchEngine.boundsOfObject(obj)
+            val overlaps = b.left <= rect.right && b.right >= rect.left &&
+                b.top <= rect.bottom && b.bottom >= rect.top
+            if (!overlaps) continue
+            val hasStitchInside = obj.cachedStitches.any { st ->
+                st.kind == StitchKind.NORMAL &&
+                    st.x >= rect.left && st.x <= rect.right &&
+                    st.y >= rect.top && st.y <= rect.bottom
+            }
+            if (hasStitchInside) {
+                matchingIds.add(obj.id)
+            }
+        }
+
+        if (matchingIds.isEmpty()) {
+            autoInnerJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    selectedObjectIds = emptySet(),
+                    activeOuterClipBoundsMm = null,
+                    activeInnerSelection = null,
+                    statusMessage = if (ar) "لا توجد غرز داخل إطار الهيكل المحدد" else "No stitches inside outer structure box"
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = matchingIds,
+                activeOuterClipBoundsMm = rect,
+                autoInnerSelectionEnabled = true
+            )
+        }
+        refreshAutoInnerSelection(outerClipOverride = rect, announceStatus = true)
+    }
+
+    fun selectWholeStructureAutoInner() {
+        val state = _uiState.value
+        val doc = state.activeDoc
+        val ar = state.arabicUi
+        val visibleIds = doc.objects.filter { it.visible && it.cachedStitches.isNotEmpty() }.map { it.id }.toSet()
+        if (visibleIds.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "لا توجد غرز في التصميم" else "No visible stitches in design")
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeTool = ToolMode.SELECT_STRUCTURE,
+                selectedObjectIds = visibleIds,
+                activeOuterClipBoundsMm = null,
+                autoInnerSelectionEnabled = true
+            )
+        }
+        refreshAutoInnerSelection(clearClip = true, announceStatus = true)
+    }
+
+    fun toggleAutoInnerSelection(enabled: Boolean? = null) {
+        val current = _uiState.value
+        val next = enabled ?: !current.autoInnerSelectionEnabled
+        _uiState.update {
+            it.copy(
+                autoInnerSelectionEnabled = next,
+                activeInnerSelection = if (!next) null else it.activeInnerSelection,
+                activeOuterClipBoundsMm = if (!next) null else it.activeOuterClipBoundsMm,
+                statusMessage = if (current.arabicUi) {
+                    if (next) "تحديد داخلي تلقائي: مفعّل" else "تم إيقاف التحديد الداخلي التلقائي"
+                } else {
+                    if (next) "Auto Inner Selection: ON" else "Auto Inner Selection: OFF"
+                }
+            )
+        }
+        if (next && _uiState.value.selectedObjectIds.isNotEmpty()) {
+            refreshAutoInnerSelection(announceStatus = true)
+        } else if (!next) {
+            autoInnerJob?.cancel()
+        }
+    }
+
+    fun setAutoInnerInsetMm(insetMm: Float?) {
+        val clamped = insetMm?.coerceIn(0.5f, 40f)
+        _uiState.update {
+            it.copy(
+                autoInnerInsetMm = clamped,
+                autoInnerSelectionEnabled = true
+            )
+        }
+        if (_uiState.value.selectedObjectIds.isEmpty()) {
+            val allIds = _uiState.value.activeDoc.objects.filter { it.visible }.map { it.id }.toSet()
+            if (allIds.isNotEmpty()) {
+                _uiState.update { it.copy(selectedObjectIds = allIds) }
+            }
+        }
+        refreshAutoInnerSelection(announceStatus = false)
+    }
+
+    fun dismissInnerSelection() {
+        autoInnerJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeInnerSelection = null,
+                activeOuterClipBoundsMm = null
+            )
+        }
+    }
+
+    fun isolateInnerSelectionAsPart() {
+        val state = _uiState.value
+        val inner = state.activeInnerSelection ?: return
+        val doc = state.activeDoc
+        val ar = state.arabicUi
+        val targetIds = if (state.selectedObjectIds.isEmpty()) {
+            doc.objects.filter { it.visible }.map { it.id }.toSet()
+        } else {
+            state.selectedObjectIds
+        }
+        val innerRect = inner.innerBoundsMm
+        var partCounter = doc.objects.size + 1
+        val newObjects = ArrayList<EmbroideryObject>(doc.objects.size + 4)
+        val isolatedIds = LinkedHashSet<String>()
+
+        for (obj in doc.objects) {
+            if (!obj.visible || obj.locked || obj.id !in targetIds || obj.cachedStitches.isEmpty()) {
+                newObjects.add(obj)
+                continue
+            }
+            val partName = if (ar) "تحديد داخلي ${partCounter++}" else "Inner Part ${partCounter++}"
+            val extracted = StitchEngine.extractPartInRect(obj, innerRect, partName)
+            if (extracted != null) {
+                newObjects.addAll(extracted.remainingObjects)
+                newObjects.add(extracted.isolatedPart)
+                isolatedIds.add(extracted.isolatedPart.id)
+            } else {
+                newObjects.add(obj)
+            }
+        }
+
+        if (isolatedIds.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "تعذر فصل الغرز الداخلية" else "Could not isolate inner stitches")
+            }
+            return
+        }
+
+        updateActiveDoc { cur -> cur.copy(objects = newObjects) }
+        val isolatedCount = newObjects.filter { it.id in isolatedIds }.sumOf { it.stitchCount }
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = isolatedIds,
+                activeOuterClipBoundsMm = null,
+                activeInnerSelection = null,
+                statusMessage = if (ar) {
+                    "تم فصل الغرز الداخلية كجزء مستقل ($isolatedCount غرزة)"
+                } else {
+                    "Isolated inner stitches ($isolatedCount st)"
+                }
+            )
+        }
+    }
+
+    fun deleteInnerSelectedStitches() {
+        val state = _uiState.value
+        val inner = state.activeInnerSelection ?: return
+        val doc = state.activeDoc
+        val ar = state.arabicUi
+        val targetIds = if (state.selectedObjectIds.isEmpty()) {
+            doc.objects.filter { it.visible }.map { it.id }.toSet()
+        } else {
+            state.selectedObjectIds
+        }
+        val innerRect = inner.innerBoundsMm
+        val newObjects = ArrayList<EmbroideryObject>(doc.objects.size)
+        var removedCount = 0
+
+        for (obj in doc.objects) {
+            if (!obj.visible || obj.locked || obj.id !in targetIds || obj.cachedStitches.isEmpty()) {
+                newObjects.add(obj)
+                continue
+            }
+            val extracted = StitchEngine.extractPartInRect(obj, innerRect, "RemovedInner")
+            if (extracted != null) {
+                removedCount += extracted.isolatedPart.stitchCount
+                newObjects.addAll(extracted.remainingObjects)
+            } else {
+                newObjects.add(obj)
+            }
+        }
+
+        if (removedCount == 0) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "لا توجد غرز قابلة للحذف داخل التحديد" else "No editable stitches inside inner frame")
+            }
+            return
+        }
+
+        updateActiveDoc { cur -> cur.copy(objects = newObjects) }
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = emptySet(),
+                activeOuterClipBoundsMm = null,
+                activeInnerSelection = null,
+                statusMessage = if (ar) {
+                    "تم حذف $removedCount غرزة داخل التحديد الداخلي"
+                } else {
+                    "Deleted $removedCount inner stitches"
+                }
+            )
+        }
+    }
+
+    private fun refreshAutoInnerSelection(
+        outerClipOverride: RectMm? = null,
+        clearClip: Boolean = false,
+        announceStatus: Boolean = false
+    ) {
+        autoInnerJob?.cancel()
+        val state = _uiState.value
+        val forceForStructureTool = state.activeTool == ToolMode.SELECT_STRUCTURE
+        if (!state.autoInnerSelectionEnabled && !forceForStructureTool) {
+            _uiState.update { it.copy(activeInnerSelection = null) }
+            return
+        }
+        val selIds = state.selectedObjectIds
+        if (selIds.isEmpty()) {
+            _uiState.update { it.copy(activeInnerSelection = null, activeOuterClipBoundsMm = null) }
+            return
+        }
+        val clip = if (clearClip) null else (outerClipOverride ?: state.activeOuterClipBoundsMm)
+        val docObjects = state.activeDoc.objects
+        val customInset = state.autoInnerInsetMm
+        val ar = state.arabicUi
+
+        var totalCandidateStitches = 0
+        for (o in docObjects) {
+            if (o.visible && o.id in selIds) {
+                totalCandidateStitches += o.cachedStitches.size
+            }
+        }
+
+        if (totalCandidateStitches <= 25_000) {
+            val result = WilcomStudioAutoInnerEngine.applyAutoInnerForObjects(
+                objects = docObjects,
+                selectedObjectIds = selIds,
+                customInsetMm = customInset,
+                outerClipBoundsMm = clip
+            )
+            _uiState.update { st ->
+                st.copy(
+                    activeInnerSelection = result,
+                    statusMessage = if (announceStatus && result != null) {
+                        if (ar) {
+                            "تحديد داخلي تلقائي: ${result.selectedStitchCount} غرزة (إزاحة ${"%.1f".format(result.insetMm)} مم)"
+                        } else {
+                            "Auto Inner Selection: ${result.selectedStitchCount} st (inset ${"%.1f".format(result.insetMm)} mm)"
+                        }
+                    } else st.statusMessage
+                )
+            }
+        } else {
+            autoInnerJob = viewModelScope.launch(Dispatchers.Default) {
+                val result = WilcomStudioAutoInnerEngine.applyAutoInnerForObjects(
+                    objects = docObjects,
+                    selectedObjectIds = selIds,
+                    customInsetMm = customInset,
+                    outerClipBoundsMm = clip
+                )
+                withContext(Dispatchers.Main) {
+                    _uiState.update { st ->
+                        if (st.selectedObjectIds != selIds) st
+                        else st.copy(
+                            activeInnerSelection = result,
+                            statusMessage = if (announceStatus && result != null) {
+                                if (ar) {
+                                    "تحديد داخلي تلقائي: ${result.selectedStitchCount} غرزة (إزاحة ${"%.1f".format(result.insetMm)} مم)"
+                                } else {
+                                    "Auto Inner Selection: ${result.selectedStitchCount} st (inset ${"%.1f".format(result.insetMm)} mm)"
+                                }
+                            } else st.statusMessage
+                        )
+                    }
                 }
             }
         }

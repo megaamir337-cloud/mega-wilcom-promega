@@ -9,7 +9,14 @@ import com.example.model.ObjectGeometry
 import com.example.model.PointMm
 import com.example.model.StitchParams
 import com.example.model.StitchType
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import com.example.selection.StudioStitch
+import com.example.selection.WilcomStudioAutoInnerEngine
+import com.example.ui.WilcomViewModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -997,6 +1004,113 @@ class StitchEngineAndDstTest {
         assertEquals(4, mossAndChainDoc.objects.size)
         assertTrue(mossAndChainDoc.objects.any { it.params.stitchType == StitchType.CHENILLE_MOSS })
         assertTrue(mossAndChainDoc.objects.any { it.params.stitchType == StitchType.CHENILLE_CHAIN })
+    }
+
+    @Test
+    fun autoInnerEngineComputesAccurateClampedBoundsAndFastLargeStitchSelection() {
+        // 1. Standard 60x40mm structure with auto inset (0.08 * 40 = 3.2mm)
+        val gridStitches = ArrayList<StudioStitch>(2500)
+        for (y in -20..20) {
+            for (x in -30..30) {
+                gridStitches.add(StudioStitch(xMm = x.toFloat(), yMm = y.toFloat()))
+            }
+        }
+        val autoSel = WilcomStudioAutoInnerEngine.applyAutoInner(gridStitches)
+        assertNotNull(autoSel)
+        autoSel!!
+        assertEquals(-30f, autoSel.outerBoundsMm.left, 0.01f)
+        assertEquals(30f, autoSel.outerBoundsMm.right, 0.01f)
+        assertEquals(-20f, autoSel.outerBoundsMm.top, 0.01f)
+        assertEquals(20f, autoSel.outerBoundsMm.bottom, 0.01f)
+        assertEquals(3.2f, autoSel.insetMm, 0.01f)
+        assertEquals(-26.8f, autoSel.innerBoundsMm.left, 0.01f)
+        assertEquals(26.8f, autoSel.innerBoundsMm.right, 0.01f)
+        assertEquals(5, autoSel.innerPathMm.size)
+        assertTrue(autoSel.selectedStitchCount in 1 until gridStitches.size)
+        assertEquals(autoSel.selectedStitchCount, autoSel.selectedIndices.size)
+
+        // Every selected stitch must lie strictly inside innerBoundsMm
+        for (idx in autoSel.selectedIndices) {
+            val st = gridStitches[idx]
+            assertTrue(st.xMm in autoSel.innerBoundsMm.left..autoSel.innerBoundsMm.right)
+            assertTrue(st.yMm in autoSel.innerBoundsMm.top..autoSel.innerBoundsMm.bottom)
+        }
+
+        // 2. Clamping on tiny 6x5mm shape with oversized customInset=12mm -> never collapses below minInnerSpanMm (4.0mm)
+        val tinyStitches = listOf(
+            StudioStitch(0f, 0f),
+            StudioStitch(6f, 0f),
+            StudioStitch(6f, 5f),
+            StudioStitch(0f, 5f),
+            StudioStitch(3f, 2.5f)
+        )
+        val clamped = WilcomStudioAutoInnerEngine.applyAutoInner(
+            stitches = tinyStitches,
+            customInsetMm = 12f,
+            minInnerSpanMm = 4.0f
+        )!!
+        assertTrue(clamped.innerBoundsMm.width() >= 4.0f - 0.01f)
+        assertTrue(clamped.innerBoundsMm.height() >= 4.0f - 0.01f)
+        assertTrue(clamped.innerBoundsMm.left >= clamped.outerBoundsMm.left - 0.01f)
+        assertTrue(clamped.innerBoundsMm.right <= clamped.outerBoundsMm.right + 0.01f)
+
+        // 3. Large stitch count (80,000 stitches) executes rapidly without heavy copying
+        val large = ArrayList<StudioStitch>(80_000)
+        for (i in 0 until 80_000) {
+            val x = -40f + (i % 400) * 0.2f
+            val y = -30f + (i / 400) * 0.3f
+            large.add(StudioStitch(x, y))
+        }
+        val t0 = System.nanoTime()
+        val largeResult = WilcomStudioAutoInnerEngine.applyAutoInner(large, customInsetMm = 5.0f)!!
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertTrue("Expected sub-second auto inner pass, took ${elapsedMs}ms", elapsedMs < 1000L)
+        assertTrue(largeResult.selectedStitchCount in 50_000 until 80_000)
+    }
+
+    @Test
+    fun viewModelStructureSelectionGeneratesInnerSelectionAndUpdatesStitchCount() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+
+        // Initially nothing is selected
+        assertNull(vm.uiState.value.activeInnerSelection)
+
+        // Selecting an object/structure triggers auto inner selection immediately
+        val firstObj = vm.uiState.value.activeDoc.objects.first()
+        vm.selectObject(firstObj.id)
+        val afterTap = vm.uiState.value.activeInnerSelection
+        assertNotNull("Selecting structure should auto-compute inner selection", afterTap)
+        assertTrue(afterTap!!.selectedStitchCount > 0)
+        assertTrue(afterTap.innerBoundsMm.width < afterTap.outerBoundsMm.width)
+
+        // Adjusting custom inset updates inner stitch count immediately
+        vm.setAutoInnerInsetMm(1.5f)
+        val afterSmallInset = vm.uiState.value.activeInnerSelection!!
+        vm.setAutoInnerInsetMm(8.0f)
+        val afterLargeInset = vm.uiState.value.activeInnerSelection!!
+        assertTrue(
+            "Smaller inset (${afterSmallInset.selectedStitchCount}) should capture >= stitches than larger inset (${afterLargeInset.selectedStitchCount})",
+            afterSmallInset.selectedStitchCount >= afterLargeInset.selectedStitchCount
+        )
+
+        // Dragging a structure selection box around the full design selects structures & computes inner frame
+        vm.selectStructureInRect(PointMm(-60f, -60f), PointMm(60f, 60f))
+        val afterBox = vm.uiState.value.activeInnerSelection
+        assertNotNull(afterBox)
+        assertTrue(vm.uiState.value.selectedObjectIds.isNotEmpty())
+        assertTrue(afterBox!!.selectedStitchCount > 0)
+
+        // Isolating inner selection splits inner stitches into editable part
+        val countBeforeIsolate = vm.uiState.value.activeDoc.objects.size
+        vm.isolateInnerSelectionAsPart()
+        assertTrue(vm.uiState.value.activeDoc.objects.size >= countBeforeIsolate)
+        assertTrue(vm.uiState.value.selectedObjectIds.isNotEmpty())
+        assertNull(vm.uiState.value.activeInnerSelection)
+
+        // Deselecting clears inner selection
+        vm.deselectAll()
+        assertNull(vm.uiState.value.activeInnerSelection)
     }
 }
 

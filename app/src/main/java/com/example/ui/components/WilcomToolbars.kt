@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.HighlightAlt
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.NoteAdd
@@ -123,6 +124,9 @@ fun WilcomMenuBar(
     onCycleFabric: () -> Unit,
     onToggleSlowRedraw: () -> Unit,
     onShowZoomDialog: () -> Unit,
+    onSelectStructureTool: () -> Unit = {},
+    onSelectWholeStructureAutoInner: () -> Unit = {},
+    onToggleAutoInnerSelection: () -> Unit = {},
     onSelectPartTool: () -> Unit,
     onBreakApartParts: () -> Unit,
     onConvertStitchType: (StitchType) -> Unit,
@@ -193,6 +197,12 @@ fun WilcomMenuBar(
             DropdownMenuItem(text = { Text(if (ar) "لصق" else "Paste") }, onClick = { closeAndRun(onPaste) })
             DropdownMenuItem(text = { Text(if (ar) "تكرار" else "Duplicate") }, onClick = { closeAndRun(onDuplicate) })
             DropdownMenuItem(text = { Text(if (ar) "تحديد الكل" else "Select All") }, onClick = { closeAndRun(onSelectAll) })
+            DropdownMenuItem(text = { Text(if (ar) "تحديد الهيكل ← داخلي تلقائي" else "Structure Select -> Auto Inner") }, onClick = { closeAndRun(onSelectStructureTool) })
+            DropdownMenuItem(text = { Text(if (ar) "تحديد داخلي تلقائي لكامل التصميم" else "Auto Inner Select Full Design") }, onClick = { closeAndRun(onSelectWholeStructureAutoInner) })
+            DropdownMenuItem(
+                text = { Text("${if (state.autoInnerSelectionEnabled) "✓ " else ""}${if (ar) "تفعيل التحديد الداخلي التلقائي" else "Auto Inner Selection Mode"}") },
+                onClick = { closeAndRun(onToggleAutoInnerSelection) }
+            )
             DropdownMenuItem(text = { Text(if (ar) "تحديد جزء منفرد (صندوق/ضغط)" else "Select Individual Part") }, onClick = { closeAndRun(onSelectPartTool) })
             DropdownMenuItem(text = { Text(if (ar) "فك الأجزاء المنفصلة" else "Break Apart Jump Parts") }, onClick = { closeAndRun(onBreakApartParts) })
             DropdownMenuItem(text = { Text(if (ar) "حذف المحدد" else "Delete Selected") }, onClick = { closeAndRun(onDelete) })
@@ -472,6 +482,8 @@ fun StandardAndViewToolbar(
     onZoomOut: () -> Unit,
     onZoomFit: () -> Unit,
     onShowZoomDialog: () -> Unit,
+    onSelectStructureTool: () -> Unit = {},
+    onToggleAutoInnerSelection: () -> Unit = {},
     onSelectPartTool: () -> Unit,
     onBreakApartParts: () -> Unit,
     onShowThinDensityDialog: () -> Unit,
@@ -539,6 +551,18 @@ fun StandardAndViewToolbar(
             onClick = onToggleSlowRedraw
         )
         ToolbarDivider()
+        ToolbarChipBtn(
+            label = if (ar) "تحديد الهيكل" else "Structure",
+            active = state.activeTool == ToolMode.SELECT_STRUCTURE,
+            tag = "toolbar_select_structure",
+            onClick = onSelectStructureTool
+        )
+        ToolbarChipBtn(
+            label = if (ar) "داخلي تلقائي" else "Auto Inner",
+            active = state.autoInnerSelectionEnabled,
+            tag = "toolbar_auto_inner_toggle",
+            onClick = onToggleAutoInnerSelection
+        )
         ToolbarChipBtn(
             label = if (ar) "تحديد جزء" else "Part",
             active = state.activeTool == ToolMode.SELECT_PART,
@@ -657,6 +681,7 @@ fun LeftDigitizingToolbox(
     ) {
         val tools: List<Pair<ToolMode, ImageVector>> = listOf(
             ToolMode.SELECT to Icons.Default.NearMe,
+            ToolMode.SELECT_STRUCTURE to Icons.Default.HighlightAlt,
             ToolMode.SELECT_PART to Icons.Default.CropFree,
             ToolMode.RESHAPE to Icons.Default.Edit,
             ToolMode.COMPLEX_FILL to Icons.Default.Pentagon,
@@ -709,6 +734,7 @@ fun LeftDigitizingToolbox(
                     Text(
                         text = if (ar) {
                             when (tool) {
+                                ToolMode.SELECT_STRUCTURE -> "الهيكل"
                                 ToolMode.SELECT_PART -> "جزء"
                                 ToolMode.ADD_TRIM -> "مقص+"
                                 ToolMode.REMOVE_TRIM -> "مقص-"
