@@ -206,6 +206,7 @@ fun EmbroideryCanvasViewport(
     onSelectWholeStructureAutoInner: () -> Unit = {},
     onSetAutoInnerInsetMm: (Float?) -> Unit = {},
     onIsolateInnerSelection: () -> Unit = {},
+    onConvertContourToBorder: (Boolean) -> Unit = {},
     onDeleteInnerStitches: () -> Unit = {},
     onDismissInnerSelection: () -> Unit = {},
     onDeleteSelected: () -> Unit = {},
@@ -1349,16 +1350,24 @@ fun EmbroideryCanvasViewport(
                             )
                             Text(
                                 text = if (ar) {
-                                    "داخلي تلقائي: ${inner.selectedStitchCount} غرزة (-${"%.1f".format(inner.insetMm)} مم)"
+                                    if (inner.customInsetMm == null) {
+                                        "محيط تلقائي حول الرسمة: ${inner.selectedStitchCount} غرزة"
+                                    } else {
+                                        "تحديد داخلي: ${inner.selectedStitchCount} غرزة (-${"%.1f".format(inner.insetMm)} مم)"
+                                    }
                                 } else {
-                                    "Auto Inner: ${inner.selectedStitchCount} st (-${"%.1f".format(inner.insetMm)} mm)"
+                                    if (inner.customInsetMm == null) {
+                                        "Auto Silhouette: ${inner.selectedStitchCount} st"
+                                    } else {
+                                        "Auto Inner: ${inner.selectedStitchCount} st (-${"%.1f".format(inner.insetMm)} mm)"
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = StudioSelectGreen
+                                color = Color(0xFF06B6D4)
                             )
 
                             val insetPresets: List<Pair<String, Float?>> = listOf(
-                                (if (ar) "تلقائي" else "Auto") to null,
+                                (if (ar) "تلقائي (محيط)" else "Auto Contour") to null,
                                 "2mm" to 2.0f,
                                 "4mm" to 4.0f,
                                 "6mm" to 6.0f,
@@ -1370,13 +1379,24 @@ fun EmbroideryCanvasViewport(
                                     onClick = { onSetAutoInnerInsetMm(valMm) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                     colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = if (selectedChip) StudioSelectGreen else MaterialTheme.colorScheme.surfaceVariant,
+                                        containerColor = if (selectedChip) Color(0xFF0891B2) else MaterialTheme.colorScheme.surfaceVariant,
                                         contentColor = if (selectedChip) Color.White else MaterialTheme.colorScheme.onSurface
                                     ),
                                     modifier = Modifier.height(30.dp)
                                 ) {
                                     Text(label, style = MaterialTheme.typography.labelSmall)
                                 }
+                            }
+
+                            Button(
+                                onClick = { onConvertContourToBorder(false) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .testTag("contour_to_border_btn")
+                            ) {
+                                Text(if (ar) "تحويل لبرواز" else "To Border", style = MaterialTheme.typography.labelSmall)
                             }
 
                             Button(
@@ -1387,7 +1407,7 @@ fun EmbroideryCanvasViewport(
                                     .height(32.dp)
                                     .testTag("isolate_inner_part_btn")
                             ) {
-                                Text(if (ar) "فصل الداخلي" else "Isolate Inner", style = MaterialTheme.typography.labelSmall)
+                                Text(if (ar) "فصل الداخلي" else "Isolate", style = MaterialTheme.typography.labelSmall)
                             }
 
                             Button(
@@ -1400,7 +1420,7 @@ fun EmbroideryCanvasViewport(
                             ) {
                                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(if (ar) "حذف الداخلي" else "Delete Inner", style = MaterialTheme.typography.labelSmall)
+                                Text(if (ar) "حذف" else "Delete", style = MaterialTheme.typography.labelSmall)
                             }
 
                             FilledTonalButton(
@@ -2325,25 +2345,45 @@ private fun DrawScope.drawAutoInnerSelectionOverlay(
     val oW = (oBr.x - oTl.x).coerceAtLeast(1f)
     val oH = (oBr.y - oTl.y).coerceAtLeast(1f)
 
-    // 1. الإطار الخارجي (تحديد الهيكل)
+    val outerCyan = Color(0xFF67E8F9)
+    val glowCyan = Color(0xFF22D3EE)
+    val coreIce = Color(0xFFE0F7FA)
+
+    // 1. الإطار الخارجي المضيء (مقابض ذهبية على الزوايا ونقاط سماوية على المنتصفات)
     drawRect(
-        color = StudioCobalt,
+        color = glowCyan.copy(alpha = 0.28f),
         topLeft = oTl,
         size = Size(oW, oH),
-        style = Stroke(width = 2.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f)))
+        style = Stroke(width = 5.0f)
     )
-    // زوايا تأكيد الإطار الخارجي
-    val bracketLen = min(14f, min(oW, oH) * 0.25f).coerceAtLeast(6f)
-    drawLine(StudioCobalt, oTl, Offset(oTl.x + bracketLen, oTl.y), strokeWidth = 3.2f)
-    drawLine(StudioCobalt, oTl, Offset(oTl.x, oTl.y + bracketLen), strokeWidth = 3.2f)
-    drawLine(StudioCobalt, Offset(oBr.x, oTl.y), Offset(oBr.x - bracketLen, oTl.y), strokeWidth = 3.2f)
-    drawLine(StudioCobalt, Offset(oBr.x, oTl.y), Offset(oBr.x, oTl.y + bracketLen), strokeWidth = 3.2f)
-    drawLine(StudioCobalt, Offset(oTl.x, oBr.y), Offset(oTl.x + bracketLen, oBr.y), strokeWidth = 3.2f)
-    drawLine(StudioCobalt, Offset(oTl.x, oBr.y), Offset(oTl.x, oBr.y - bracketLen), strokeWidth = 3.2f)
-    drawLine(StudioCobalt, oBr, Offset(oBr.x - bracketLen, oBr.y), strokeWidth = 3.2f)
-    drawLine(StudioCobalt, oBr, Offset(oBr.x, oBr.y - bracketLen), strokeWidth = 3.2f)
+    drawRect(
+        color = outerCyan,
+        topLeft = oTl,
+        size = Size(oW, oH),
+        style = Stroke(width = 1.9f)
+    )
+    val cornerDots = listOf(
+        oTl,
+        Offset(oBr.x, oTl.y),
+        oBr,
+        Offset(oTl.x, oBr.y)
+    )
+    for (cp in cornerDots) {
+        drawCircle(Color.Black.copy(alpha = 0.45f), radius = 6.5f, center = cp)
+        drawCircle(StudioAmber, radius = 4.6f, center = cp)
+    }
+    val midDots = listOf(
+        Offset(oTl.x + oW * 0.5f, oTl.y),
+        Offset(oBr.x, oTl.y + oH * 0.5f),
+        Offset(oTl.x + oW * 0.5f, oBr.y),
+        Offset(oTl.x, oTl.y + oH * 0.5f)
+    )
+    for (mp in midDots) {
+        drawCircle(Color.Black.copy(alpha = 0.40f), radius = 5.0f, center = mp)
+        drawCircle(outerCyan, radius = 3.5f, center = mp)
+    }
 
-    // 2. تمييز الغرز المحددة داخل النطاق الداخلي بدون أي بطء
+    // 2. تمييز الغرز المحددة داخل المحيط
     val coords = inner.selectedPreviewPointsMm
     if (coords.size >= 2) {
         val pts = ArrayList<Offset>(coords.size / 2)
@@ -2355,75 +2395,80 @@ private fun DrawScope.drawAutoInnerSelectionOverlay(
         drawPoints(
             points = pts,
             pointMode = PointMode.Points,
-            color = StudioSelectGreen.copy(alpha = 0.80f),
-            strokeWidth = 5.0f,
+            color = if (inner.customInsetMm != null) {
+                StudioSelectGreen.copy(alpha = 0.72f)
+            } else {
+                outerCyan.copy(alpha = 0.38f)
+            },
+            strokeWidth = if (inner.customInsetMm != null) 4.8f else 3.2f,
             cap = StrokeCap.Round
         )
     }
 
-    // 3. الإطار الداخلي (التحديد الداخلي التلقائي)
+    // 3. مسارات التحديد الداخلي الملتفة بدقة حول منحنيات وأطراف الرسمة (Silhouette Contours)
+    val contours = inner.innerContoursMm
+    if (contours.isNotEmpty()) {
+        val silhouettePath = Path()
+        for (loop in contours) {
+            if (loop.size < 3) continue
+            val firstPx = mmToPx(loop[0])
+            silhouettePath.moveTo(firstPx.x, firstPx.y)
+            for (idx in 1 until loop.size) {
+                val ptPx = mmToPx(loop[idx])
+                silhouettePath.lineTo(ptPx.x, ptPx.y)
+            }
+            silhouettePath.close()
+        }
+
+        // هالة مضيئة ثلاثية الطبقات تلتف حول الرسمة تماماً مثل الصورة
+        drawPath(
+            path = silhouettePath,
+            color = Color(0xFF06B6D4).copy(alpha = 0.24f),
+            style = Stroke(width = 9.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = silhouettePath,
+            color = Color(0xFF38BDF8).copy(alpha = 0.62f),
+            style = Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = silhouettePath,
+            color = coreIce,
+            style = Stroke(width = 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+
+    // في حالة تحديد إزاحة داخلية محددة بالمليمتر، ارسم أيضاً إطار الإزاحة الداخلي
     val innerRect = inner.innerBoundsMm
     val iTl = mmToPx(PointMm(innerRect.left, innerRect.top))
     val iBr = mmToPx(PointMm(innerRect.right, innerRect.bottom))
     val iW = (iBr.x - iTl.x).coerceAtLeast(1f)
     val iH = (iBr.y - iTl.y).coerceAtLeast(1f)
-
-    val innerPath = Path()
-    if (inner.innerPathMm.isNotEmpty()) {
-        val firstPx = mmToPx(inner.innerPathMm.first())
-        innerPath.moveTo(firstPx.x, firstPx.y)
-        for (idx in 1 until inner.innerPathMm.size) {
-            val ptPx = mmToPx(inner.innerPathMm[idx])
-            innerPath.lineTo(ptPx.x, ptPx.y)
+    if (inner.customInsetMm != null) {
+        drawRect(
+            color = StudioSelectGreen.copy(alpha = 0.08f),
+            topLeft = iTl,
+            size = Size(iW, iH)
+        )
+        drawRect(
+            color = StudioSelectGreen,
+            topLeft = iTl,
+            size = Size(iW, iH),
+            style = Stroke(width = 2.0f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 4f)))
+        )
+        if (inner.insetMm > 0.2f && iTl.x - oTl.x >= 4f) {
+            val midY = iTl.y + iH * 0.5f
+            drawLine(StudioAmber, Offset(oTl.x, midY), Offset(iTl.x, midY), strokeWidth = 2.0f)
+            drawCircle(StudioAmber, radius = 3.0f, center = Offset(oTl.x, midY))
+            drawCircle(StudioSelectGreen, radius = 3.0f, center = Offset(iTl.x, midY))
         }
-    } else {
-        innerPath.moveTo(iTl.x, iTl.y)
-        innerPath.lineTo(iBr.x, iTl.y)
-        innerPath.lineTo(iBr.x, iBr.y)
-        innerPath.lineTo(iTl.x, iBr.y)
-        innerPath.close()
     }
 
-    drawRect(
-        color = StudioSelectGreen.copy(alpha = 0.10f),
-        topLeft = iTl,
-        size = Size(iW, iH)
-    )
-    drawPath(
-        path = innerPath,
-        color = Color.Black.copy(alpha = 0.36f),
-        style = Stroke(width = 4.2f)
-    )
-    drawPath(
-        path = innerPath,
-        color = StudioSelectGreen,
-        style = Stroke(width = 2.4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 4f)))
-    )
-
-    // زوايا صلبة خضراء للإطار الداخلي + سهم/خط إزاحة للداخل بالمليمتر
-    val iBracket = min(11f, min(iW, iH) * 0.28f).coerceAtLeast(4f)
-    drawLine(StudioSelectGreen, iTl, Offset(iTl.x + iBracket, iTl.y), strokeWidth = 3.0f)
-    drawLine(StudioSelectGreen, iTl, Offset(iTl.x, iTl.y + iBracket), strokeWidth = 3.0f)
-    drawLine(StudioSelectGreen, Offset(iBr.x, iTl.y), Offset(iBr.x - iBracket, iTl.y), strokeWidth = 3.0f)
-    drawLine(StudioSelectGreen, Offset(iBr.x, iTl.y), Offset(iBr.x, iTl.y + iBracket), strokeWidth = 3.0f)
-    drawLine(StudioSelectGreen, Offset(iTl.x, iBr.y), Offset(iTl.x + iBracket, iBr.y), strokeWidth = 3.0f)
-    drawLine(StudioSelectGreen, Offset(iTl.x, iBr.y), Offset(iTl.x, iBr.y - iBracket), strokeWidth = 3.0f)
-    drawLine(StudioSelectGreen, iBr, Offset(iBr.x - iBracket, iBr.y), strokeWidth = 3.0f)
-    drawLine(StudioSelectGreen, iBr, Offset(iBr.x, iBr.y - iBracket), strokeWidth = 3.0f)
-
-    // خط توضيحي لمقدار الإزاحة للداخل بين الإطار الخارجي والداخلي
-    if (inner.insetMm > 0.2f && iTl.x - oTl.x >= 4f) {
-        val midY = iTl.y + iH * 0.5f
-        drawLine(StudioAmber, Offset(oTl.x, midY), Offset(iTl.x, midY), strokeWidth = 2.0f)
-        drawCircle(StudioAmber, radius = 3.0f, center = Offset(oTl.x, midY))
-        drawCircle(StudioSelectGreen, radius = 3.0f, center = Offset(iTl.x, midY))
-    }
-
-    // شارة الإطار الخارجي
+    // شارة الإطار الخارجي + عدد الغرز والمقاس
     val outerBadge = if (arabicUi) {
-        "الهيكل: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} مم"
+        "الهيكل: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} مم • ${inner.selectedStitchCount} غرزة"
     } else {
-        "Outer: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} mm"
+        "Outer: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} mm • ${inner.selectedStitchCount} st"
     }
     val outerLayout = textMeasurer.measure(
         text = outerBadge,
@@ -2431,36 +2476,34 @@ private fun DrawScope.drawAutoInnerSelectionOverlay(
     )
     val oBadgeW = outerLayout.size.width + 12f
     val oBadgeH = outerLayout.size.height + 6f
-    val oBadgeTop = (oTl.y - oBadgeH - 4f).coerceAtLeast(4f)
+    val oBadgeTop = (oTl.y - oBadgeH - 6f).coerceAtLeast(4f)
     drawRoundRect(
-        color = StudioCobalt.copy(alpha = 0.92f),
+        color = Color(0xFF0F172A).copy(alpha = 0.90f),
         topLeft = Offset(oTl.x, oBadgeTop),
         size = Size(oBadgeW, oBadgeH),
         cornerRadius = CornerRadius(6f, 6f)
     )
     drawText(outerLayout, topLeft = Offset(oTl.x + 6f, oBadgeTop + 3f))
 
-    // شارة التحديد الداخلي مع عدد الغرز والإزاحة
-    val innerBadge = if (arabicUi) {
-        "داخلي -${"%.1f".format(inner.insetMm)} مم • ${inner.selectedStitchCount} غرزة"
+    val innerBadge = if (inner.customInsetMm == null) {
+        if (arabicUi) "محيط الرسمة تلقائي (${contours.size})" else "Auto Contour (${contours.size})"
     } else {
-        "Inner -${"%.1f".format(inner.insetMm)} mm • ${inner.selectedStitchCount} st"
+        if (arabicUi) "داخلي -${"%.1f".format(inner.insetMm)} مم" else "Inner -${"%.1f".format(inner.insetMm)} mm"
     }
     val innerLayout = textMeasurer.measure(
         text = innerBadge,
-        style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        style = TextStyle(color = Color(0xFF0F172A), fontSize = 10.sp, fontWeight = FontWeight.Bold)
     )
     val iBadgeW = innerLayout.size.width + 12f
     val iBadgeH = innerLayout.size.height + 6f
-    val iBadgeLeft = (iTl.x + (iW - iBadgeW) * 0.5f).coerceAtLeast(4f)
-    val iBadgeTop = (iTl.y + 4f).coerceAtMost((iBr.y - iBadgeH - 2f).coerceAtLeast(4f))
+    val iBadgeLeft = (oBr.x - iBadgeW).coerceAtLeast(oTl.x + oBadgeW + 6f)
     drawRoundRect(
-        color = StudioSelectGreen.copy(alpha = 0.94f),
-        topLeft = Offset(iBadgeLeft, iBadgeTop),
+        color = outerCyan.copy(alpha = 0.94f),
+        topLeft = Offset(iBadgeLeft, oBadgeTop),
         size = Size(iBadgeW, iBadgeH),
         cornerRadius = CornerRadius(6f, 6f)
     )
-    drawText(innerLayout, topLeft = Offset(iBadgeLeft + 6f, iBadgeTop + 3f))
+    drawText(innerLayout, topLeft = Offset(iBadgeLeft + 6f, oBadgeTop + 3f))
 }
 
 private fun DrawScope.drawReshapeOverlay(

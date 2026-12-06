@@ -238,12 +238,21 @@ fun BottomPaletteAndStatusBar(
                         color = StudioSelectGreen.copy(alpha = 0.18f),
                         border = androidx.compose.foundation.BorderStroke(1.dp, StudioSelectGreen.copy(alpha = 0.65f))
                     ) {
-                        Text(
-                            text = if (ar) {
+                        val badgeText = if (activeInner.customInsetMm == null) {
+                            if (ar) {
+                                "محيط محدد: ${activeInner.selectedStitchCount} غرزة"
+                            } else {
+                                "Contour Sel: ${activeInner.selectedStitchCount} st"
+                            }
+                        } else {
+                            if (ar) {
                                 "محدد داخلي: ${activeInner.selectedStitchCount} غرزة (-${"%.1f".format(activeInner.insetMm)} مم)"
                             } else {
                                 "Inner Sel: ${activeInner.selectedStitchCount} st (-${"%.1f".format(activeInner.insetMm)} mm)"
-                            },
+                            }
+                        }
+                        Text(
+                            text = badgeText,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = StudioSelectGreen,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

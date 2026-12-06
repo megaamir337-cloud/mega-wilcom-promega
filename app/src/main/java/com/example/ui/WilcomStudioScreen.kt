@@ -449,6 +449,7 @@ fun WilcomStudioScreen(
                             onSelectWholeStructureAutoInner = { viewModel.selectWholeStructureAutoInner() },
                             onSetAutoInnerInsetMm = { viewModel.setAutoInnerInsetMm(it) },
                             onIsolateInnerSelection = { viewModel.isolateInnerSelectionAsPart() },
+                            onConvertContourToBorder = { asSatin -> viewModel.convertInnerContourToBorder(asSatin) },
                             onDeleteInnerStitches = { viewModel.deleteInnerSelectedStitches() },
                             onDismissInnerSelection = { viewModel.dismissInnerSelection() },
                             onDeleteSelected = { viewModel.deleteSelected() },

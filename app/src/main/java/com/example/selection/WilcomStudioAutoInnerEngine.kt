@@ -7,8 +7,12 @@ import com.example.model.EmbroideryObject
 import com.example.model.PointMm
 import com.example.model.RectMm
 import com.example.model.StitchKind
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * نموذج غرزة متوافق مع محرك ويلكم استديو (إحداثيات بالمليمتر).
@@ -55,12 +59,16 @@ data class ObjectInnerStitchSelection(
 }
 
 /**
- * نتيجة التحديد الداخلي التلقائي لبيانات التصميم الكاملة مع معاينة سريعة للرسم.
+ * نتيجة التحديد التلقائي للهيكل ومحيط الرسمة:
+ * - [outerBoundsMm]: إطار التحديد الخارجي (بالمقبض والزوايا).
+ * - [innerContoursMm]: مسارات التحديد الداخلي الملتف تلقائياً حول منحنيات وأجزاء الرسمة بدقة عالية.
+ * - [innerBoundsMm] / [innerPathMm]: حدود المسار الداخلي ومصفوفة الغرز المحددة بسرعة فائقة.
  */
 data class DesignAutoInnerSelection(
     val outerBoundsMm: RectMm,
     val innerBoundsMm: RectMm,
     val innerPathMm: List<PointMm>,
+    val innerContoursMm: List<List<PointMm>> = emptyList(),
     val insetMm: Float,
     val customInsetMm: Float?,
     val outerStitchCount: Int,
@@ -74,6 +82,7 @@ data class DesignAutoInnerSelection(
         return outerBoundsMm == other.outerBoundsMm &&
             innerBoundsMm == other.innerBoundsMm &&
             innerPathMm == other.innerPathMm &&
+            innerContoursMm == other.innerContoursMm &&
             insetMm == other.insetMm &&
             customInsetMm == other.customInsetMm &&
             outerStitchCount == other.outerStitchCount &&
@@ -86,6 +95,7 @@ data class DesignAutoInnerSelection(
         var result = outerBoundsMm.hashCode()
         result = 31 * result + innerBoundsMm.hashCode()
         result = 31 * result + innerPathMm.hashCode()
+        result = 31 * result + innerContoursMm.hashCode()
         result = 31 * result + insetMm.hashCode()
         result = 31 * result + (customInsetMm?.hashCode() ?: 0)
         result = 31 * result + outerStitchCount
@@ -97,9 +107,9 @@ data class DesignAutoInnerSelection(
 }
 
 /**
- * محرك التحديد الداخلي التلقائي لبرنامج "ويلكم استديو":
- * بمجرد تحديد الهيكل أو الجزء، يولّد تلقائياً تحديداً داخلياً دقيقاً بالمليمتر
- * ويحدد الغرز الداخلية بسرعة عالية بدون أي نسخ ثقيل أو تعليق على الملفات الكبيرة.
+ * محرك التحديد التلقائي حول الرسمة لبرنامج "ويلكم استديو":
+ * بمجرد تحديد الرسمة من الخارج (إطار خارجي)، يلتف تلقائياً حول محيط الغرز والمنحنيات
+ * بدقة عالية (Marching Squares + Chaikin Smoothing) ويحدد الغرز في حلقة سريعة بدون أي تعليق.
  */
 object WilcomStudioAutoInnerEngine {
 
@@ -198,8 +208,9 @@ object WilcomStudioAutoInnerEngine {
     }
 
     /**
-     * تنفيذ التحديد الداخلي مباشرة على كائنات التصميم بدون إنشاء قوائم وسطية ثقيلة.
-     * يعمل في حلقة سريعة واحدة لحساب الحدود وأخرى لاختيار الغرز الداخلية.
+     * تنفيذ التحديد التلقائي حول محيط الرسمة مباشرة على كائنات التصميم بدون نسخ قوائم ثقيلة.
+     * - عند [customInsetMm] == null: يولد تحديداً كفافياً يلتف بدقة حول كل منحنيات وفروع الرسمة داخل الإطار الخارجي.
+     * - عند تمرير [customInsetMm] > 0: يقلص التحديد للداخل بمقدار [customInsetMm] مليمتر.
      */
     fun applyAutoInnerForObjects(
         objects: List<EmbroideryObject>,
@@ -258,17 +269,52 @@ object WilcomStudioAutoInnerEngine {
             return null
         }
 
-        val outerRectMm = RectMm(minX, minY, maxX, maxY)
-        val (innerLeft, innerTop, innerRight, innerBottom, finalInset) = computeClampedInnerRect(
+        // عند سحب إطار من الخارج، يكون الإطار الخارجي هو الإطار المسحوب (أو حدود التصميم على الأقل)
+        val outerRectMm = if (outerClipBoundsMm != null) {
+            RectMm(
+                left = min(minX, outerClipBoundsMm.left),
+                top = min(minY, outerClipBoundsMm.top),
+                right = max(maxX, outerClipBoundsMm.right),
+                bottom = max(maxY, outerClipBoundsMm.bottom)
+            )
+        } else {
+            RectMm(minX, minY, maxX, maxY)
+        }
+
+        val isContourHugMode = customInsetMm == null
+        val (innerLeft, innerTop, innerRight, innerBottom, finalInset) = if (isContourHugMode) {
+            // في وضع الالتفاف حول محيط الرسمة: الحدود هي حدود الرسمة الفعلية داخل الإطار الخارجي
+            ClampedInnerBox(minX, minY, maxX, maxY, insetMm = 0.8f)
+        } else {
+            computeClampedInnerRect(
+                minX = minX,
+                minY = minY,
+                maxX = maxX,
+                maxY = maxY,
+                customInsetMm = customInsetMm,
+                minInnerSpanMm = minInnerSpanMm
+            )
+        }
+
+        // استخراج مسارات الالتفاف الحقيقية حول شكل ومنحنيات الرسمة (Marching Squares + Chaikin)
+        val silhouette = extractSilhouetteContours(
+            objects = objects,
+            selectedObjectIds = selectedObjectIds,
+            useAllVisible = useAllVisible,
             minX = minX,
             minY = minY,
             maxX = maxX,
             maxY = maxY,
-            customInsetMm = customInsetMm,
-            minInnerSpanMm = minInnerSpanMm
+            hasClip = hasClip,
+            clipL = clipL,
+            clipT = clipT,
+            clipR = clipR,
+            clipB = clipB,
+            inwardInsetMm = if (isContourHugMode) 0f else finalInset
         )
+
         val innerRectMm = RectMm(innerLeft, innerTop, innerRight, innerBottom)
-        val innerPathMm = listOf(
+        val primaryPath = silhouette.contours.firstOrNull() ?: listOf(
             PointMm(innerLeft, innerTop),
             PointMm(innerRight, innerTop),
             PointMm(innerRight, innerBottom),
@@ -276,7 +322,7 @@ object WilcomStudioAutoInnerEngine {
             PointMm(innerLeft, innerTop)
         )
 
-        // Pass 2: تحديد جميع الغرز الداخلية في حلقة واحدة سريعة بمخزن IntArray
+        // Pass 2: تحديد الغرز الواقعة داخل التحديد الداخلي بسرعة فائقة
         val objSelections = ArrayList<ObjectInnerStitchSelection>(objects.size.coerceAtMost(32))
         var totalSelectedStitches = 0
 
@@ -294,9 +340,14 @@ object WilcomStudioAutoInnerEngine {
             for (i in 0 until stitches.size) {
                 val st = stitches[i]
                 if (st.kind != StitchKind.NORMAL) continue
-                if (st.x >= innerLeft && st.x <= innerRight &&
-                    st.y >= innerTop && st.y <= innerBottom
-                ) {
+                if (hasClip && (st.x < clipL || st.x > clipR || st.y < clipT || st.y > clipB)) continue
+                val inBounds = if (isContourHugMode) {
+                    true
+                } else {
+                    st.x >= innerLeft && st.x <= innerRight &&
+                        st.y >= innerTop && st.y <= innerBottom
+                }
+                if (inBounds) {
                     if (count == buf.size) {
                         buf = buf.copyOf(buf.size * 2)
                     }
@@ -349,7 +400,8 @@ object WilcomStudioAutoInnerEngine {
         return DesignAutoInnerSelection(
             outerBoundsMm = outerRectMm,
             innerBoundsMm = innerRectMm,
-            innerPathMm = innerPathMm,
+            innerPathMm = primaryPath,
+            innerContoursMm = silhouette.contours,
             insetMm = finalInset,
             customInsetMm = customInsetMm,
             outerStitchCount = outerCount,
@@ -357,6 +409,404 @@ object WilcomStudioAutoInnerEngine {
             objectSelections = objSelections,
             selectedPreviewPointsMm = finalPreview
         )
+    }
+
+    private data class SilhouetteResult(
+        val contours: List<List<PointMm>>
+    )
+
+    private fun extractSilhouetteContours(
+        objects: List<EmbroideryObject>,
+        selectedObjectIds: Set<String>,
+        useAllVisible: Boolean,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        hasClip: Boolean,
+        clipL: Float,
+        clipT: Float,
+        clipR: Float,
+        clipB: Float,
+        inwardInsetMm: Float
+    ): SilhouetteResult {
+        val widthMm = (maxX - minX).coerceAtLeast(1.0f)
+        val heightMm = (maxY - minY).coerceAtLeast(1.0f)
+        val maxDim = max(widthMm, heightMm)
+        val cellMm = (maxDim / 110f).coerceIn(0.45f, 1.5f)
+        val padCells = 5
+        val originX = minX - padCells * cellMm
+        val originY = minY - padCells * cellMm
+        val cols = (ceil(widthMm / cellMm).toInt() + padCells * 2 + 2).coerceIn(16, 130)
+        val rows = (ceil(heightMm / cellMm).toInt() + padCells * 2 + 2).coerceIn(16, 130)
+
+        val mask = ByteArray(cols * rows)
+
+        fun stampMm(x: Float, y: Float) {
+            val gx = ((x - originX) / cellMm).toInt()
+            val gy = ((y - originY) / cellMm).toInt()
+            if (gx in 2 until (cols - 2) && gy in 2 until (rows - 2)) {
+                mask[gy * cols + gx] = 1
+            }
+        }
+
+        for (oIdx in 0 until objects.size) {
+            val obj = objects[oIdx]
+            if (!obj.visible) continue
+            if (!useAllVisible && obj.id !in selectedObjectIds) continue
+            val stitches = obj.cachedStitches
+            if (stitches.isEmpty()) continue
+
+            var prevX = 0f
+            var prevY = 0f
+            var hasPrev = false
+
+            for (i in 0 until stitches.size) {
+                val st = stitches[i]
+                if (st.kind != StitchKind.NORMAL) {
+                    hasPrev = false
+                    continue
+                }
+                if (hasClip && (st.x < clipL || st.x > clipR || st.y < clipT || st.y > clipB)) {
+                    hasPrev = false
+                    continue
+                }
+                stampMm(st.x, st.y)
+                if (hasPrev) {
+                    val dx = st.x - prevX
+                    val dy = st.y - prevY
+                    val dist = hypot(dx, dy)
+                    if (dist > cellMm * 0.55f && dist <= 8.5f) {
+                        val steps = ceil(dist / (cellMm * 0.55f)).toInt().coerceIn(1, 28)
+                        for (s in 1 until steps) {
+                            val t = s.toFloat() / steps.toFloat()
+                            stampMm(prevX + dx * t, prevY + dy * t)
+                        }
+                    }
+                }
+                prevX = st.x
+                prevY = st.y
+                hasPrev = true
+            }
+        }
+
+        // Morphological closing / tight wrapping around embroidery stitches
+        var cur = dilateMask(mask, cols, rows, radiusCells = 1)
+        if (inwardInsetMm > 0.25f) {
+            // Fill small internal stitch gaps first, then erode inward by requested mm
+            val closed = erodeMask(dilateMask(cur, cols, rows, 1), cols, rows, 1)
+            val erodeCells = (inwardInsetMm / cellMm).roundToInt().coerceIn(1, 8)
+            val eroded = erodeMask(closed, cols, rows, erodeCells)
+            if (eroded.any { it.toInt() != 0 }) {
+                cur = eroded
+            }
+        } else {
+            // Mild closing pass to bridge stitch-row gaps while keeping branches, petals & bays distinct
+            cur = erodeMask(dilateMask(cur, cols, rows, 1), cols, rows, 1)
+        }
+
+        // Clear outermost boundary ring so every Marching Squares contour closes cleanly
+        for (x in 0 until cols) {
+            cur[x] = 0
+            cur[(rows - 1) * cols + x] = 0
+        }
+        for (y in 0 until rows) {
+            cur[y * cols] = 0
+            cur[y * cols + (cols - 1)] = 0
+        }
+
+        // Smooth 3x3 scalar field for crisp curved sub-cell contour extraction
+        val field = FloatArray(cols * rows)
+        for (y in 1 until rows - 1) {
+            val rowOff = y * cols
+            for (x in 1 until cols - 1) {
+                var sum = 0
+                for (dy in -1..1) {
+                    val rOff = (y + dy) * cols
+                    sum += cur[rOff + x - 1].toInt()
+                    sum += cur[rOff + x].toInt()
+                    sum += cur[rOff + x + 1].toInt()
+                }
+                field[rowOff + x] = sum / 9.0f
+            }
+        }
+
+        val loops = traceMarchingSquaresLoops(field, cols, rows, originX, originY, cellMm, iso = 0.34f)
+        if (loops.isEmpty()) {
+            return SilhouetteResult(emptyList())
+        }
+
+        // Simplify & Chaikin-smooth every closed loop
+        val smoothed = ArrayList<List<PointMm>>(loops.size)
+        for (rawLoop in loops) {
+            val perim = closedLoopPerimeter(rawLoop)
+            if (rawLoop.size < 5 || perim < 4.5f) continue
+            val simp = simplifyClosedLoop(rawLoop, epsilonMm = cellMm * 0.42f)
+            val smooth = chaikinSmoothClosedLoop(simp, passes = 2)
+            if (smooth.size >= 4) {
+                smoothed.add(smooth)
+            }
+        }
+        smoothed.sortByDescending { closedLoopPerimeter(it) }
+        val capped = if (smoothed.size > 24) smoothed.subList(0, 24) else smoothed
+        return SilhouetteResult(capped)
+    }
+
+    private fun dilateMask(src: ByteArray, cols: Int, rows: Int, radiusCells: Int): ByteArray {
+        val out = ByteArray(src.size)
+        val r2 = radiusCells * radiusCells + 1
+        for (y in 1 until rows - 1) {
+            for (x in 1 until cols - 1) {
+                if (src[y * cols + x].toInt() == 0) continue
+                val y0 = (y - radiusCells).coerceAtLeast(1)
+                val y1 = (y + radiusCells).coerceAtMost(rows - 2)
+                val x0 = (x - radiusCells).coerceAtLeast(1)
+                val x1 = (x + radiusCells).coerceAtMost(cols - 2)
+                for (ny in y0..y1) {
+                    val dy = ny - y
+                    val nOff = ny * cols
+                    for (nx in x0..x1) {
+                        val dx = nx - x
+                        if (dx * dx + dy * dy <= r2) {
+                            out[nOff + nx] = 1
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun erodeMask(src: ByteArray, cols: Int, rows: Int, radiusCells: Int): ByteArray {
+        val out = ByteArray(src.size)
+        val r2 = radiusCells * radiusCells + 1
+        for (y in radiusCells until rows - radiusCells) {
+            for (x in radiusCells until cols - radiusCells) {
+                if (src[y * cols + x].toInt() == 0) continue
+                var keep = true
+                loop@ for (dy in -radiusCells..radiusCells) {
+                    val nOff = (y + dy) * cols
+                    for (dx in -radiusCells..radiusCells) {
+                        if (dx * dx + dy * dy <= r2 && src[nOff + x + dx].toInt() == 0) {
+                            keep = false
+                            break@loop
+                        }
+                    }
+                }
+                if (keep) out[y * cols + x] = 1
+            }
+        }
+        return out
+    }
+
+    private fun traceMarchingSquaresLoops(
+        field: FloatArray,
+        cols: Int,
+        rows: Int,
+        originX: Float,
+        originY: Float,
+        cellMm: Float,
+        iso: Float
+    ): List<List<PointMm>> {
+        val adj = HashMap<Int, IntArray>(512)
+        val edgePts = HashMap<Int, PointMm>(512)
+
+        fun hKey(gx: Int, gy: Int): Int = (gy * cols + gx) * 2
+        fun vKey(gx: Int, gy: Int): Int = (gy * cols + gx) * 2 + 1
+
+        fun interp(vA: Float, vB: Float): Float {
+            val denom = vB - vA
+            return if (abs(denom) < 1e-5f) 0.5f else ((iso - vA) / denom).coerceIn(0.02f, 0.98f)
+        }
+
+        fun ensureHPoint(gx: Int, gy: Int, vL: Float, vR: Float): Int {
+            val key = hKey(gx, gy)
+            if (!edgePts.containsKey(key)) {
+                val t = interp(vL, vR)
+                edgePts[key] = PointMm(originX + (gx + t) * cellMm, originY + gy * cellMm)
+            }
+            return key
+        }
+
+        fun ensureVPoint(gx: Int, gy: Int, vT: Float, vB: Float): Int {
+            val key = vKey(gx, gy)
+            if (!edgePts.containsKey(key)) {
+                val t = interp(vT, vB)
+                edgePts[key] = PointMm(originX + gx * cellMm, originY + (gy + t) * cellMm)
+            }
+            return key
+        }
+
+        fun linkEdge(k1: Int, k2: Int) {
+            if (k1 == k2) return
+            fun addAdj(u: Int, v: Int) {
+                val existing = adj[u]
+                if (existing == null) {
+                    adj[u] = intArrayOf(v, -1)
+                } else if (existing[1] == -1 && existing[0] != v) {
+                    existing[1] = v
+                }
+            }
+            addAdj(k1, k2)
+            addAdj(k2, k1)
+        }
+
+        for (y in 0 until rows - 1) {
+            val row0 = y * cols
+            val row1 = (y + 1) * cols
+            for (x in 0 until cols - 1) {
+                val v0 = field[row0 + x]       // TL
+                val v1 = field[row0 + x + 1]   // TR
+                val v2 = field[row1 + x + 1]   // BR
+                val v3 = field[row1 + x]       // BL
+
+                val mask = (if (v0 >= iso) 8 else 0) or
+                    (if (v1 >= iso) 4 else 0) or
+                    (if (v2 >= iso) 2 else 0) or
+                    (if (v3 >= iso) 1 else 0)
+
+                if (mask == 0 || mask == 15) continue
+
+                val top by lazy(LazyThreadSafetyMode.NONE) { ensureHPoint(x, y, v0, v1) }
+                val right by lazy(LazyThreadSafetyMode.NONE) { ensureVPoint(x + 1, y, v1, v2) }
+                val bottom by lazy(LazyThreadSafetyMode.NONE) { ensureHPoint(x, y + 1, v3, v2) }
+                val left by lazy(LazyThreadSafetyMode.NONE) { ensureVPoint(x, y, v0, v3) }
+
+                when (mask) {
+                    1, 14 -> linkEdge(left, bottom)
+                    2, 13 -> linkEdge(bottom, right)
+                    3, 12 -> linkEdge(left, right)
+                    4, 11 -> linkEdge(top, right)
+                    5 -> {
+                        val center = (v0 + v1 + v2 + v3) * 0.25f
+                        if (center >= iso) {
+                            linkEdge(top, left)
+                            linkEdge(bottom, right)
+                        } else {
+                            linkEdge(top, right)
+                            linkEdge(left, bottom)
+                        }
+                    }
+                    6, 9 -> linkEdge(top, bottom)
+                    7, 8 -> linkEdge(top, left)
+                    10 -> {
+                        val center = (v0 + v1 + v2 + v3) * 0.25f
+                        if (center >= iso) {
+                            linkEdge(top, right)
+                            linkEdge(left, bottom)
+                        } else {
+                            linkEdge(top, left)
+                            linkEdge(bottom, right)
+                        }
+                    }
+                }
+            }
+        }
+
+        val visited = HashSet<Int>(edgePts.size)
+        val loops = ArrayList<List<PointMm>>()
+
+        for (startKey in adj.keys) {
+            if (!visited.add(startKey)) continue
+            val loop = ArrayList<PointMm>(64)
+            edgePts[startKey]?.let { loop.add(it) }
+
+            var prev = -1
+            var curr = startKey
+            var guard = 0
+            val maxSteps = edgePts.size + 4
+
+            while (guard++ < maxSteps) {
+                val nbrs = adj[curr] ?: break
+                val next = when {
+                    nbrs[0] != -1 && nbrs[0] != prev -> nbrs[0]
+                    nbrs[1] != -1 && nbrs[1] != prev -> nbrs[1]
+                    else -> -1
+                }
+                if (next == -1 || next == startKey) break
+                if (!visited.add(next)) break
+                edgePts[next]?.let { loop.add(it) }
+                prev = curr
+                curr = next
+            }
+
+            if (loop.size >= 4) {
+                loop.add(loop.first())
+                loops.add(loop)
+            }
+        }
+        return loops
+    }
+
+    private fun closedLoopPerimeter(loop: List<PointMm>): Float {
+        if (loop.size < 2) return 0f
+        var p = 0f
+        for (i in 0 until loop.size - 1) {
+            p += hypot(loop[i + 1].x - loop[i].x, loop[i + 1].y - loop[i].y)
+        }
+        return p
+    }
+
+    private fun simplifyClosedLoop(loop: List<PointMm>, epsilonMm: Float): List<PointMm> {
+        if (loop.size <= 6) return loop
+        val open = if (loop.first() == loop.last()) loop.dropLast(1) else loop
+        if (open.size <= 5) return loop
+        val mid = open.size / 2
+        val part1 = rdpOpen(open.subList(0, mid + 1), epsilonMm)
+        val part2 = rdpOpen(open.subList(mid, open.size) + open.first(), epsilonMm)
+        val merged = ArrayList<PointMm>(part1.size + part2.size)
+        merged.addAll(part1.dropLast(1))
+        merged.addAll(part2)
+        if (merged.isNotEmpty() && merged.first() != merged.last()) {
+            merged.add(merged.first())
+        }
+        return merged
+    }
+
+    private fun rdpOpen(pts: List<PointMm>, eps: Float): List<PointMm> {
+        if (pts.size <= 2) return pts
+        val a = pts.first()
+        val b = pts.last()
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val len = hypot(dx, dy)
+        var maxDist = -1f
+        var maxIdx = -1
+        for (i in 1 until pts.size - 1) {
+            val p = pts[i]
+            val d = if (len < 1e-5f) {
+                hypot(p.x - a.x, p.y - a.y)
+            } else {
+                abs(dx * (p.y - a.y) - dy * (p.x - a.x)) / len
+            }
+            if (d > maxDist) {
+                maxDist = d
+                maxIdx = i
+            }
+        }
+        return if (maxDist > eps && maxIdx > 0) {
+            val left = rdpOpen(pts.subList(0, maxIdx + 1), eps)
+            val right = rdpOpen(pts.subList(maxIdx, pts.size), eps)
+            left.dropLast(1) + right
+        } else {
+            listOf(a, b)
+        }
+    }
+
+    private fun chaikinSmoothClosedLoop(loop: List<PointMm>, passes: Int): List<PointMm> {
+        var open = if (loop.size > 1 && loop.first() == loop.last()) loop.dropLast(1) else loop
+        if (open.size < 3) return loop
+        repeat(passes) {
+            val next = ArrayList<PointMm>(open.size * 2)
+            for (i in open.indices) {
+                val p0 = open[i]
+                val p1 = open[(i + 1) % open.size]
+                next.add(PointMm(p0.x * 0.75f + p1.x * 0.25f, p0.y * 0.75f + p1.y * 0.25f))
+                next.add(PointMm(p0.x * 0.25f + p1.x * 0.75f, p0.y * 0.25f + p1.y * 0.75f))
+            }
+            open = next
+        }
+        return open + open.first()
     }
 
     private data class ClampedInnerBox(

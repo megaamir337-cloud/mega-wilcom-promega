@@ -670,6 +670,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                         curInner.innerBoundsMm.bottom + dy
                     ),
                     innerPathMm = curInner.innerPathMm.map { pt -> PointMm(pt.x + dx, pt.y + dy) },
+                    innerContoursMm = curInner.innerContoursMm.map { loop ->
+                        loop.map { pt -> PointMm(pt.x + dx, pt.y + dy) }
+                    },
                     selectedPreviewPointsMm = shiftedPreview
                 )
             )
@@ -2769,6 +2772,63 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun convertInnerContourToBorder(asSatinBorder: Boolean = false) {
+        val state = _uiState.value
+        val inner = state.activeInnerSelection ?: return
+        val loops = inner.innerContoursMm.ifEmpty { listOf(inner.innerPathMm) }
+        if (loops.isEmpty()) return
+        val ar = state.arabicUi
+        val colorIdx = state.activeColorIndex
+        val newBorders = loops.mapIndexedNotNull { idx, loop ->
+            if (loop.size < 4) return@mapIndexedNotNull null
+            val openClosed = if (loop.first() == loop.last()) loop else (loop + loop.first())
+            val params = if (asSatinBorder) {
+                StitchParams(
+                    stitchType = StitchType.SATIN,
+                    borderWidthMm = 2.4f,
+                    stitchSpacingMm = 0.42f,
+                    tieInOut = true
+                )
+            } else {
+                StitchParams(
+                    stitchType = StitchType.TRIPLE_RUN,
+                    stitchLengthMm = 2.4f,
+                    tieInOut = true
+                )
+            }
+            StitchEngine.regenerate(
+                EmbroideryObject(
+                    id = UUID.randomUUID().toString(),
+                    name = if (ar) {
+                        if (asSatinBorder) "برواز ساتان تلقائي ${idx + 1}" else "تحديد محيط تلقائي ${idx + 1}"
+                    } else {
+                        if (asSatinBorder) "Auto Satin Contour ${idx + 1}" else "Auto Contour Outline ${idx + 1}"
+                    },
+                    toolLabel = if (asSatinBorder) "Contour Satin" else "Contour Outline",
+                    colorIndex = colorIdx,
+                    geometry = ObjectGeometry.OpenShape(openClosed),
+                    params = params,
+                    trimBeforeEntry = true
+                )
+            )
+        }
+        if (newBorders.isEmpty()) return
+        updateActiveDoc { cur -> cur.copy(objects = cur.objects + newBorders) }
+        val borderStitches = newBorders.sumOf { it.stitchCount }
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = newBorders.map { b -> b.id }.toSet(),
+                activeOuterClipBoundsMm = null,
+                statusMessage = if (ar) {
+                    "تم تحويل المحيط التلقائي إلى برواز تطريز ($borderStitches غرزة)"
+                } else {
+                    "Converted silhouette contour to embroidery border ($borderStitches st)"
+                }
+            )
+        }
+        refreshAutoInnerSelection(clearClip = true)
+    }
+
     private fun refreshAutoInnerSelection(
         outerClipOverride: RectMm? = null,
         clearClip: Boolean = false,
@@ -2798,6 +2858,22 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
+        val buildMessage: (com.example.selection.DesignAutoInnerSelection) -> String = { res ->
+            if (ar) {
+                if (res.customInsetMm == null) {
+                    "محيط تلقائي حول الرسمة (${res.innerContoursMm.size} مسار • ${res.selectedStitchCount} غرزة)"
+                } else {
+                    "تحديد داخلي -${"%.1f".format(res.insetMm)} مم • ${res.selectedStitchCount} غرزة"
+                }
+            } else {
+                if (res.customInsetMm == null) {
+                    "Auto Silhouette Contour (${res.innerContoursMm.size} paths • ${res.selectedStitchCount} st)"
+                } else {
+                    "Auto Inner -${"%.1f".format(res.insetMm)} mm • ${res.selectedStitchCount} st"
+                }
+            }
+        }
+
         if (totalCandidateStitches <= 25_000) {
             val result = WilcomStudioAutoInnerEngine.applyAutoInnerForObjects(
                 objects = docObjects,
@@ -2808,13 +2884,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { st ->
                 st.copy(
                     activeInnerSelection = result,
-                    statusMessage = if (announceStatus && result != null) {
-                        if (ar) {
-                            "تحديد داخلي تلقائي: ${result.selectedStitchCount} غرزة (إزاحة ${"%.1f".format(result.insetMm)} مم)"
-                        } else {
-                            "Auto Inner Selection: ${result.selectedStitchCount} st (inset ${"%.1f".format(result.insetMm)} mm)"
-                        }
-                    } else st.statusMessage
+                    statusMessage = if (announceStatus && result != null) buildMessage(result) else st.statusMessage
                 )
             }
         } else {
@@ -2830,13 +2900,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                         if (st.selectedObjectIds != selIds) st
                         else st.copy(
                             activeInnerSelection = result,
-                            statusMessage = if (announceStatus && result != null) {
-                                if (ar) {
-                                    "تحديد داخلي تلقائي: ${result.selectedStitchCount} غرزة (إزاحة ${"%.1f".format(result.insetMm)} مم)"
-                                } else {
-                                    "Auto Inner Selection: ${result.selectedStitchCount} st (inset ${"%.1f".format(result.insetMm)} mm)"
-                                }
-                            } else st.statusMessage
+                            statusMessage = if (announceStatus && result != null) buildMessage(result) else st.statusMessage
                         )
                     }
                 }

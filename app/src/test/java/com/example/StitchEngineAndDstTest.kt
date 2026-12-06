@@ -1076,17 +1076,21 @@ class StitchEngineAndDstTest {
         // Initially nothing is selected
         assertNull(vm.uiState.value.activeInnerSelection)
 
-        // Selecting an object/structure triggers auto inner selection immediately
+        // Selecting an object/structure triggers auto silhouette contour selection immediately
         val firstObj = vm.uiState.value.activeDoc.objects.first()
         vm.selectObject(firstObj.id)
         val afterTap = vm.uiState.value.activeInnerSelection
         assertNotNull("Selecting structure should auto-compute inner selection", afterTap)
         assertTrue(afterTap!!.selectedStitchCount > 0)
-        assertTrue(afterTap.innerBoundsMm.width < afterTap.outerBoundsMm.width)
+        assertTrue(
+            "Auto silhouette mode should extract closed curved contour(s) around the shape",
+            afterTap.innerContoursMm.isNotEmpty() && afterTap.innerContoursMm.any { it.size >= 8 }
+        )
 
-        // Adjusting custom inset updates inner stitch count immediately
+        // Adjusting custom inset switches to millimeter inward inset and updates inner bounds & stitch count
         vm.setAutoInnerInsetMm(1.5f)
         val afterSmallInset = vm.uiState.value.activeInnerSelection!!
+        assertTrue(afterSmallInset.innerBoundsMm.width < afterSmallInset.outerBoundsMm.width)
         vm.setAutoInnerInsetMm(8.0f)
         val afterLargeInset = vm.uiState.value.activeInnerSelection!!
         assertTrue(
@@ -1094,14 +1098,25 @@ class StitchEngineAndDstTest {
             afterSmallInset.selectedStitchCount >= afterLargeInset.selectedStitchCount
         )
 
-        // Dragging a structure selection box around the full design selects structures & computes inner frame
+        // Switching back to Auto Silhouette mode restores tight contour around the full design
+        vm.setAutoInnerInsetMm(null)
         vm.selectStructureInRect(PointMm(-60f, -60f), PointMm(60f, 60f))
         val afterBox = vm.uiState.value.activeInnerSelection
         assertNotNull(afterBox)
         assertTrue(vm.uiState.value.selectedObjectIds.isNotEmpty())
         assertTrue(afterBox!!.selectedStitchCount > 0)
+        assertTrue(afterBox.innerContoursMm.isNotEmpty())
 
-        // Isolating inner selection splits inner stitches into editable part
+        // Converting extracted silhouette contour to a border object adds stitchable border(s)
+        val countBeforeBorder = vm.uiState.value.activeDoc.objects.size
+        val stitchesBeforeBorder = vm.uiState.value.activeDoc.totalStitches
+        vm.convertInnerContourToBorder(asSatinBorder = false)
+        assertTrue(vm.uiState.value.activeDoc.objects.size > countBeforeBorder)
+        assertTrue(vm.uiState.value.activeDoc.totalStitches > stitchesBeforeBorder)
+
+        // Re-select structure & isolate inner selection into editable part
+        vm.selectStructureInRect(PointMm(-60f, -60f), PointMm(60f, 60f))
+        vm.setAutoInnerInsetMm(2.0f)
         val countBeforeIsolate = vm.uiState.value.activeDoc.objects.size
         vm.isolateInnerSelectionAsPart()
         assertTrue(vm.uiState.value.activeDoc.objects.size >= countBeforeIsolate)
