@@ -1152,6 +1152,15 @@ fun ResizeDesignDialog(
                     )
                     Switch(checked = centerAtOrigin, onCheckedChange = { centerAtOrigin = it })
                 }
+                Text(
+                    text = if (arabicUi) {
+                        "تعديل تلقائي للغرز: التصغير ينقص الغرز بواقعية والتكبير يزودها للحفاظ على جودة الكثافة"
+                    } else {
+                        "Auto Stitch Processor: shrinking reduces stitches and enlarging adds stitches realistically"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
         },
         confirmButton = {

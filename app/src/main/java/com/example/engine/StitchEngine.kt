@@ -13,7 +13,9 @@ import com.example.model.UnderlayType
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -889,6 +891,187 @@ object StitchEngine {
         }
     }
 
+    fun rotateObjectPreservingStitches(obj: EmbroideryObject, deltaDeg: Float, pivot: PointMm): EmbroideryObject {
+        val rad = deltaDeg * PI.toFloat() / 180f
+        val c = cos(rad)
+        val s = sin(rad)
+        fun rotPt(p: PointMm): PointMm {
+            val vx = p.x - pivot.x
+            val vy = p.y - pivot.y
+            return PointMm(pivot.x + vx * c - vy * s, pivot.y + vx * s + vy * c)
+        }
+        val rotEntry = obj.entryPoint?.let(::rotPt)
+        val rotExit = obj.exitPoint?.let(::rotPt)
+        val rotGeom = rotateGeometry(obj.geometry, deltaDeg, pivot)
+        return if (obj.geometry is ObjectGeometry.RawStitchBlock && obj.cachedStitches.isNotEmpty()) {
+            obj.copy(
+                geometry = rotGeom,
+                entryPoint = rotEntry,
+                exitPoint = rotExit,
+                cachedStitches = obj.cachedStitches.map { st ->
+                    val rp = rotPt(PointMm(st.x, st.y))
+                    st.copy(x = rp.x, y = rp.y)
+                }
+            )
+        } else {
+            regenerate(obj.copy(geometry = rotGeom, entryPoint = rotEntry, exitPoint = rotExit))
+        }
+    }
+
+    fun mirrorObjectPreservingStitches(obj: EmbroideryObject, horizontal: Boolean, pivot: PointMm): EmbroideryObject {
+        fun mir(p: PointMm) = if (horizontal) {
+            PointMm(pivot.x - (p.x - pivot.x), p.y)
+        } else {
+            PointMm(p.x, pivot.y - (p.y - pivot.y))
+        }
+        val mirEntry = obj.entryPoint?.let(::mir)
+        val mirExit = obj.exitPoint?.let(::mir)
+        val mirGeom = mirrorGeometry(obj.geometry, horizontal, pivot)
+        return if (obj.geometry is ObjectGeometry.RawStitchBlock && obj.cachedStitches.isNotEmpty()) {
+            obj.copy(
+                geometry = mirGeom,
+                entryPoint = mirEntry,
+                exitPoint = mirExit,
+                cachedStitches = obj.cachedStitches.map { st ->
+                    val mp = mir(PointMm(st.x, st.y))
+                    st.copy(x = mp.x, y = mp.y)
+                }
+            )
+        } else {
+            regenerate(obj.copy(geometry = mirGeom, entryPoint = mirEntry, exitPoint = mirExit))
+        }
+    }
+
+    fun updateObjectParamsRealistically(obj: EmbroideryObject, newParams: StitchParams): EmbroideryObject {
+        if (obj.geometry !is ObjectGeometry.RawStitchBlock) {
+            return regenerate(obj.copy(params = newParams))
+        }
+
+        val oldParams = obj.params
+        // 1. إذا تغير نوع الغرزة على بلوك غرز مستورد (DST/DSB/EMP)، نحوله إلى كائن فعلي قابل للتوليد بالنوع المطلوب
+        if (newParams.stitchType != oldParams.stitchType) {
+            val pts = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }.map { PointMm(it.x, it.y) }
+                .ifEmpty { obj.geometry.stitches }
+            if (pts.size >= 3) {
+                val hull = convexHullPoints(pts)
+                val targetGeom = when (newParams.stitchType) {
+                    StitchType.TATAMI, StitchType.SATIN, StitchType.CHENILLE_MOSS, StitchType.APPLIQUE, StitchType.ZIGZAG -> {
+                        if (hull.size >= 3) ObjectGeometry.ClosedShape(hull) else ObjectGeometry.OpenShape(pts)
+                    }
+                    StitchType.CHENILLE_CHAIN -> {
+                        if (hull.size >= 3) ObjectGeometry.ClosedShape(hull) else ObjectGeometry.OpenShape(pts)
+                    }
+                    StitchType.RUN, StitchType.TRIPLE_RUN, StitchType.MOTIF_RUN -> {
+                        val stride = max(1, pts.size / 64)
+                        val sampled = pts.filterIndexed { idx, _ -> idx % stride == 0 || idx == pts.lastIndex }
+                        ObjectGeometry.OpenShape(if (sampled.size >= 2) sampled else pts)
+                    }
+                }
+                return regenerate(obj.copy(geometry = targetGeom, params = newParams))
+            }
+        }
+
+        // 2. تعديل الكثافة (stitchSpacingMm) أو طول الغرزة (stitchLengthMm) على الغرز المستوردة بواقعية
+        var workingStitches = obj.cachedStitches.ifEmpty {
+            obj.geometry.stitches.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, obj.colorIndex) }
+        }
+        val spacingDelta = newParams.stitchSpacingMm - oldParams.stitchSpacingMm
+        if (abs(spacingDelta) >= 0.03f && workingStitches.size >= 4) {
+            workingStitches = if (spacingDelta > 0f) {
+                // زيادة المسافة => خف الغرز بنسبة واقعية
+                val ratio = (oldParams.stitchSpacingMm / newParams.stitchSpacingMm.coerceAtLeast(0.25f)).coerceIn(0.25f, 0.96f)
+                val stride = (1f / ratio).roundToInt().coerceIn(2, 5)
+                val thinned = ArrayList<StitchPoint>(workingStitches.size)
+                var normRun = 0
+                for (i in workingStitches.indices) {
+                    val s = workingStitches[i]
+                    if (s.kind != StitchKind.NORMAL || i == 0 || i == workingStitches.lastIndex) {
+                        thinned.add(s)
+                        normRun = 0
+                    } else {
+                        if (normRun % stride == 0) thinned.add(s)
+                        normRun++
+                    }
+                }
+                thinned
+            } else {
+                // تقليل المسافة => زيادة نعومة وكثافة الغرز
+                val maxSeg = (newParams.stitchSpacingMm * 4.5f).coerceIn(1.4f, 3.6f)
+                val dense = ArrayList<StitchPoint>(workingStitches.size * 2)
+                for (i in workingStitches.indices) {
+                    val cur = workingStitches[i]
+                    if (i == 0 || cur.kind != StitchKind.NORMAL || workingStitches[i - 1].kind != StitchKind.NORMAL) {
+                        dense.add(cur)
+                    } else {
+                        val prev = dense.last()
+                        val d = hypot(cur.x - prev.x, cur.y - prev.y)
+                        if (d > maxSeg && d <= 20f) {
+                            val steps = ceil(d / maxSeg).toInt().coerceIn(2, 6)
+                            for (s in 1..steps) {
+                                val t = s.toFloat() / steps.toFloat()
+                                dense.add(cur.copy(x = prev.x + (cur.x - prev.x) * t, y = prev.y + (cur.y - prev.y) * t))
+                            }
+                        } else {
+                            dense.add(cur)
+                        }
+                    }
+                }
+                dense
+            }
+        }
+
+        val lengthDelta = newParams.stitchLengthMm - oldParams.stitchLengthMm
+        if (abs(lengthDelta) >= 0.25f && workingStitches.size >= 4) {
+            val targetLen = newParams.stitchLengthMm.coerceIn(1.2f, 9.0f)
+            workingStitches = if (lengthDelta < 0f) {
+                val subdivided = ArrayList<StitchPoint>(workingStitches.size)
+                for (i in workingStitches.indices) {
+                    val cur = workingStitches[i]
+                    if (i == 0 || cur.kind != StitchKind.NORMAL || workingStitches[i - 1].kind != StitchKind.NORMAL) {
+                        subdivided.add(cur)
+                    } else {
+                        val prev = subdivided.last()
+                        val d = hypot(cur.x - prev.x, cur.y - prev.y)
+                        if (d > targetLen && d <= 18f) {
+                            val steps = ceil(d / targetLen).toInt().coerceIn(2, 6)
+                            for (s in 1..steps) {
+                                val t = s.toFloat() / steps.toFloat()
+                                subdivided.add(cur.copy(x = prev.x + (cur.x - prev.x) * t, y = prev.y + (cur.y - prev.y) * t))
+                            }
+                        } else {
+                            subdivided.add(cur)
+                        }
+                    }
+                }
+                subdivided
+            } else {
+                thinPointsAlongRun(workingStitches, minStepMm = (targetLen * 0.45f).coerceIn(0.6f, 2.5f), mergeCollinearMaxMm = targetLen)
+            }
+        }
+
+        // 3. بطانة إضافية عند تفعيلها على بلوك مستورد
+        if (newParams.underlay1 != oldParams.underlay1 && newParams.underlay1 != UnderlayType.NONE) {
+            val hull = coveragePolygonOfObject(obj)
+            if (hull.size >= 3) {
+                val uStitches = generateUnderlay(hull, newParams, obj.colorIndex)
+                if (uStitches.isNotEmpty()) {
+                    workingStitches = uStitches + workingStitches
+                }
+            }
+        }
+
+        // 4. تثبيت غرز الأمان (Tie-In / Tie-Off) عند تفعيله
+        if (newParams.tieInOut && !oldParams.tieInOut && workingStitches.count { it.kind == StitchKind.NORMAL } >= 3) {
+            workingStitches = applyTieInOutLockStitches(workingStitches, obj.colorIndex)
+        }
+
+        return obj.copy(
+            geometry = ObjectGeometry.RawStitchBlock(workingStitches.map { PointMm(it.x, it.y) }),
+            params = newParams,
+            cachedStitches = workingStitches
+        )
+    }
+
     fun hitTest(obj: EmbroideryObject, pointMm: PointMm, toleranceMm: Float = 3.5f): Boolean {
         if (!obj.visible) return false
         val b = boundsOfObject(obj)
@@ -1446,29 +1629,7 @@ object StitchEngine {
 
         val scaledObjs = doc.objects.map { obj ->
             if (!obj.locked && (resizeAll || obj.id in targetIds)) {
-                val scaledGeom = scaleGeometry(obj.geometry, safeSx, safeSy, pivot)
-                val scaledEntry = obj.entryPoint?.let {
-                    PointMm(pivot.x + (it.x - pivot.x) * safeSx, pivot.y + (it.y - pivot.y) * safeSy)
-                }
-                val scaledExit = obj.exitPoint?.let {
-                    PointMm(pivot.x + (it.x - pivot.x) * safeSx, pivot.y + (it.y - pivot.y) * safeSy)
-                }
-                if (obj.geometry is ObjectGeometry.RawStitchBlock) {
-                    val shiftedStitches = obj.cachedStitches.map { st ->
-                        st.copy(
-                            x = pivot.x + (st.x - pivot.x) * safeSx,
-                            y = pivot.y + (st.y - pivot.y) * safeSy
-                        )
-                    }
-                    obj.copy(
-                        geometry = scaledGeom,
-                        entryPoint = scaledEntry,
-                        exitPoint = scaledExit,
-                        cachedStitches = shiftedStitches
-                    )
-                } else {
-                    regenerate(obj.copy(geometry = scaledGeom, entryPoint = scaledEntry, exitPoint = scaledExit))
-                }
+                scaleObjectWithDensity(obj, safeSx, safeSy, pivot)
             } else {
                 obj
             }
@@ -1482,6 +1643,450 @@ object StitchEngine {
             updatedDoc
         }
         return syncStartEndAnchors(finalDoc)
+    }
+
+    /**
+     * Scales a single [EmbroideryObject] around [pivot] by ([sx], [sy]) while maintaining realistic
+     * embroidery stitch density (shrinking reduces stitch count; enlarging adds stitches & intermediate rows).
+     */
+    fun scaleObjectWithDensity(
+        obj: EmbroideryObject,
+        sx: Float,
+        sy: Float,
+        pivot: PointMm
+    ): EmbroideryObject {
+        val safeSx = sx.coerceIn(0.08f, 12f)
+        val safeSy = sy.coerceIn(0.08f, 12f)
+        val scaledEntry = obj.entryPoint?.let {
+            PointMm(pivot.x + (it.x - pivot.x) * safeSx, pivot.y + (it.y - pivot.y) * safeSy)
+        }
+        val scaledExit = obj.exitPoint?.let {
+            PointMm(pivot.x + (it.x - pivot.x) * safeSx, pivot.y + (it.y - pivot.y) * safeSy)
+        }
+
+        if (obj.geometry is ObjectGeometry.RawStitchBlock) {
+            val sourceStitches = if (obj.cachedStitches.isNotEmpty()) {
+                obj.cachedStitches
+            } else {
+                obj.geometry.stitches.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, obj.colorIndex) }
+            }
+            val resampled = resampleScaledRawStitches(
+                stitches = sourceStitches,
+                sx = safeSx,
+                sy = safeSy,
+                pivot = pivot,
+                colorIndex = obj.colorIndex
+            )
+            return obj.copy(
+                geometry = ObjectGeometry.RawStitchBlock(resampled.map { PointMm(it.x, it.y) }),
+                entryPoint = scaledEntry,
+                exitPoint = scaledExit,
+                cachedStitches = resampled
+            )
+        }
+
+        val scaledGeom = scaleGeometry(obj.geometry, safeSx, safeSy, pivot)
+        return regenerate(obj.copy(geometry = scaledGeom, entryPoint = scaledEntry, exitPoint = scaledExit))
+    }
+
+    private fun resampleScaledRawStitches(
+        stitches: List<StitchPoint>,
+        sx: Float,
+        sy: Float,
+        pivot: PointMm,
+        colorIndex: Int
+    ): List<StitchPoint> {
+        if (stitches.isEmpty()) return emptyList()
+        val scaled = stitches.map { st ->
+            st.copy(
+                x = pivot.x + (st.x - pivot.x) * sx,
+                y = pivot.y + (st.y - pivot.y) * sy
+            )
+        }
+        val avgScale = (abs(sx) + abs(sy)) * 0.5f
+        val isShrinking = (sx < 0.995f || sy < 0.995f) && avgScale < 1.0f
+        val isEnlarging = (sx > 1.005f || sy > 1.005f) && avgScale > 1.0f
+        if (!isShrinking && !isEnlarging) return scaled
+
+        val out = ArrayList<StitchPoint>(scaled.size)
+        val runBuf = ArrayList<StitchPoint>(128)
+
+        fun flushNormalRun() {
+            if (runBuf.isEmpty()) return
+            if (runBuf.size <= 2) {
+                if (isEnlarging && runBuf.size == 2) {
+                    subdivideNormalSegment(runBuf[0], runBuf[1], maxLenMm = 3.8f, colorIndex = colorIndex, out = out)
+                } else {
+                    out.addAll(runBuf)
+                }
+                runBuf.clear()
+                return
+            }
+
+            val dirRuns = splitIntoDirectionalRuns(runBuf)
+            val adjustedRuns = if (isShrinking) {
+                thinAlternatingFillCycles(dirRuns, minCyclePitchMm = 0.78f)
+            } else {
+                expandAlternatingFillCycles(dirRuns, targetCyclePitchMm = 0.80f)
+            }
+
+            val flattened = ArrayList<StitchPoint>(runBuf.size)
+            for (rIdx in adjustedRuns.indices) {
+                val r = adjustedRuns[rIdx]
+                val thinned = if (isShrinking) {
+                    thinPointsAlongRun(r, minStepMm = 0.72f, mergeCollinearMaxMm = 3.1f)
+                } else {
+                    r
+                }
+                for (pIdx in thinned.indices) {
+                    val pt = thinned[pIdx]
+                    if (flattened.isEmpty()) {
+                        flattened.add(pt)
+                    } else {
+                        val last = flattened.last()
+                        val d = hypot(pt.x - last.x, pt.y - last.y)
+                        if (d > 0.08f) {
+                            if (isEnlarging && d > 3.8f && d <= 26.0f) {
+                                val steps = ceil(d / 3.4f).toInt().coerceIn(2, 10)
+                                for (s in 1..steps) {
+                                    val t = s.toFloat() / steps.toFloat()
+                                    flattened.add(
+                                        StitchPoint(
+                                            x = last.x + (pt.x - last.x) * t,
+                                            y = last.y + (pt.y - last.y) * t,
+                                            kind = StitchKind.NORMAL,
+                                            colorIndex = pt.colorIndex
+                                        )
+                                    )
+                                }
+                            } else {
+                                flattened.add(pt)
+                            }
+                        }
+                    }
+                }
+            }
+            if (flattened.isEmpty()) {
+                out.add(runBuf.first())
+            } else {
+                out.addAll(flattened)
+            }
+            runBuf.clear()
+        }
+
+        for (st in scaled) {
+            if (st.kind == StitchKind.NORMAL) {
+                runBuf.add(st)
+            } else {
+                flushNormalRun()
+                out.add(st)
+            }
+        }
+        flushNormalRun()
+        return out
+    }
+
+    private fun subdivideNormalSegment(
+        a: StitchPoint,
+        b: StitchPoint,
+        maxLenMm: Float,
+        colorIndex: Int,
+        out: MutableList<StitchPoint>
+    ) {
+        out.add(a)
+        val d = hypot(b.x - a.x, b.y - a.y)
+        if (d > maxLenMm && d <= 26.0f) {
+            val steps = ceil(d / 3.4f).toInt().coerceIn(2, 10)
+            for (s in 1..steps) {
+                val t = s.toFloat() / steps.toFloat()
+                out.add(
+                    StitchPoint(
+                        x = a.x + (b.x - a.x) * t,
+                        y = a.y + (b.y - a.y) * t,
+                        kind = StitchKind.NORMAL,
+                        colorIndex = colorIndex
+                    )
+                )
+            }
+        } else {
+            out.add(b)
+        }
+    }
+
+    private fun splitIntoDirectionalRuns(pts: List<StitchPoint>): List<List<StitchPoint>> {
+        if (pts.size <= 2) return listOf(pts)
+        val runs = ArrayList<List<StitchPoint>>(16)
+        var current = ArrayList<StitchPoint>(16)
+        current.add(pts[0])
+        current.add(pts[1])
+        var prevDx = pts[1].x - pts[0].x
+        var prevDy = pts[1].y - pts[0].y
+        var prevLen = hypot(prevDx, prevDy)
+
+        for (i in 2 until pts.size) {
+            val curPt = pts[i]
+            val prevPt = pts[i - 1]
+            val dx = curPt.x - prevPt.x
+            val dy = curPt.y - prevPt.y
+            val len = hypot(dx, dy)
+            if (prevLen > 0.2f && len > 0.2f) {
+                val cosA = (prevDx * dx + prevDy * dy) / (prevLen * len)
+                if (cosA < -0.45f) {
+                    runs.add(current)
+                    current = ArrayList(16)
+                    current.add(prevPt)
+                }
+            }
+            current.add(curPt)
+            if (len > 0.1f) {
+                prevDx = dx
+                prevDy = dy
+                prevLen = len
+            }
+        }
+        if (current.isNotEmpty()) runs.add(current)
+        return runs
+    }
+
+    private fun runEndToEnd(run: List<StitchPoint>): Triple<Float, Float, Float> {
+        val a = run.first()
+        val b = run.last()
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        return Triple(dx, dy, hypot(dx, dy))
+    }
+
+    private fun isCyclePair(
+        fwd: List<StitchPoint>,
+        back: List<StitchPoint>,
+        nextFwd: List<StitchPoint>
+    ): Boolean {
+        val (fx, fy, fl) = runEndToEnd(fwd)
+        val (bx, by, bl) = runEndToEnd(back)
+        val (nx, ny, nl) = runEndToEnd(nextFwd)
+        if (fl < 0.70f || bl < 0.70f || nl < 0.70f) return false
+        val ratio1 = fl / bl
+        val ratio2 = fl / nl
+        if (ratio1 !in 0.48f..2.10f || ratio2 !in 0.48f..2.10f) return false
+        val cosOpp = (fx * bx + fy * by) / (fl * bl)
+        val cosPar = (fx * nx + fy * ny) / (fl * nl)
+        return cosOpp <= -0.58f && cosPar >= 0.58f
+    }
+
+    private fun thinAlternatingFillCycles(
+        runs: List<List<StitchPoint>>,
+        minCyclePitchMm: Float
+    ): List<List<StitchPoint>> {
+        if (runs.size < 6) return runs
+        val out = ArrayList<List<StitchPoint>>(runs.size)
+        var i = 0
+        while (i < runs.size) {
+            if (i + 5 < runs.size && isCyclePair(runs[i], runs[i + 1], runs[i + 2])) {
+                // Collect maximal chain of alternating fill/satin cycles
+                val chain = ArrayList<Pair<List<StitchPoint>, List<StitchPoint>>>(32)
+                var j = i
+                while (j + 3 < runs.size && isCyclePair(runs[j], runs[j + 1], runs[j + 2])) {
+                    val pitch = hypot(
+                        runs[j + 2].first().x - runs[j].first().x,
+                        runs[j + 2].first().y - runs[j].first().y
+                    )
+                    if (pitch > 2.6f) break
+                    chain.add(runs[j] to runs[j + 1])
+                    j += 2
+                }
+                if (j + 1 < runs.size && chain.isNotEmpty()) {
+                    val prevF = chain.last().first
+                    val pitchLast = hypot(
+                        runs[j].first().x - prevF.first().x,
+                        runs[j].first().y - prevF.first().y
+                    )
+                    val (fx, fy, fl) = runEndToEnd(prevF)
+                    val (lx, ly, ll) = runEndToEnd(runs[j])
+                    val (bx, by, bl) = runEndToEnd(runs[j + 1])
+                    if (pitchLast <= 2.6f && fl > 0.7f && ll > 0.7f && bl > 0.7f &&
+                        (fx * lx + fy * ly) / (fl * ll) >= 0.58f &&
+                        (lx * bx + ly * by) / (ll * bl) <= -0.58f
+                    ) {
+                        chain.add(runs[j] to runs[j + 1])
+                        j += 2
+                    }
+                }
+                if (chain.size >= 3) {
+                    out.add(chain.first().first)
+                    out.add(chain.first().second)
+                    var lastKeptAnchor = chain.first().first.first()
+                    for (k in 1 until chain.lastIndex) {
+                        val candidate = chain[k]
+                        val anchor = candidate.first.first()
+                        val pitchFromKept = hypot(anchor.x - lastKeptAnchor.x, anchor.y - lastKeptAnchor.y)
+                        if (pitchFromKept >= minCyclePitchMm) {
+                            out.add(candidate.first)
+                            out.add(candidate.second)
+                            lastKeptAnchor = anchor
+                        }
+                    }
+                    out.add(chain.last().first)
+                    out.add(chain.last().second)
+                    i = j
+                    continue
+                }
+            }
+            out.add(runs[i])
+            i++
+        }
+        return out
+    }
+
+    private fun expandAlternatingFillCycles(
+        runs: List<List<StitchPoint>>,
+        targetCyclePitchMm: Float
+    ): List<List<StitchPoint>> {
+        if (runs.size < 4) return runs
+        val out = ArrayList<List<StitchPoint>>(runs.size * 2)
+        var i = 0
+        while (i < runs.size) {
+            if (i + 2 < runs.size && isCyclePair(runs[i], runs[i + 1], runs[i + 2])) {
+                val fwd0 = runs[i]
+                val back0 = runs[i + 1]
+                val fwd1 = runs[i + 2]
+                val cyclePitch = hypot(fwd1.first().x - fwd0.first().x, fwd1.first().y - fwd0.first().y)
+                if (cyclePitch in 1.05f..3.6f) {
+                    val extraCycles = floor(cyclePitch / targetCyclePitchMm - 0.30f).toInt().coerceIn(0, 5)
+                    if (extraCycles > 0) {
+                        val totalCyclesInSpan = 1 + extraCycles
+                        val back0Rev = back0.reversed()
+                        for (m in 0 until totalCyclesInSpan) {
+                            val tFwd = m.toFloat() / totalCyclesInSpan.toFloat()
+                            val tBack = (m + 0.5f) / totalCyclesInSpan.toFloat()
+                            out.add(sampleBetweenCycle(fwd0, back0Rev, fwd1, tFwd, forward = true))
+                            out.add(sampleBetweenCycle(fwd0, back0Rev, fwd1, tBack, forward = false))
+                        }
+                        i += 2
+                        continue
+                    }
+                }
+            }
+            out.add(runs[i])
+            i++
+        }
+        return out
+    }
+
+    private fun sampleBetweenCycle(
+        fwd0: List<StitchPoint>,
+        back0AsFwd: List<StitchPoint>,
+        fwd1: List<StitchPoint>,
+        t: Float,
+        forward: Boolean
+    ): List<StitchPoint> {
+        val raw = when {
+            t <= 0.001f -> fwd0
+            abs(t - 0.5f) <= 0.001f -> back0AsFwd
+            t < 0.5f -> interpolateRunByParam(fwd0, back0AsFwd, t * 2f)
+            else -> interpolateRunByParam(back0AsFwd, fwd1, (t - 0.5f) * 2f)
+        }
+        return if (forward) raw else raw.reversed()
+    }
+
+    private fun interpolateRunByParam(
+        a: List<StitchPoint>,
+        b: List<StitchPoint>,
+        u: Float
+    ): List<StitchPoint> {
+        if (a.size == b.size) {
+            return a.indices.map { idx ->
+                val p0 = a[idx]
+                val p1 = b[idx]
+                StitchPoint(
+                    x = p0.x + (p1.x - p0.x) * u,
+                    y = p0.y + (p1.y - p0.y) * u,
+                    kind = StitchKind.NORMAL,
+                    colorIndex = p0.colorIndex
+                )
+            }
+        }
+        val count = max(a.size, b.size).coerceIn(2, 64)
+        val out = ArrayList<StitchPoint>(count)
+        for (i in 0 until count) {
+            val s = i.toFloat() / (count - 1).toFloat()
+            val p0 = samplePolylineAtFrac(a, s)
+            val p1 = samplePolylineAtFrac(b, s)
+            out.add(
+                StitchPoint(
+                    x = p0.x + (p1.x - p0.x) * u,
+                    y = p0.y + (p1.y - p0.y) * u,
+                    kind = StitchKind.NORMAL,
+                    colorIndex = p0.colorIndex
+                )
+            )
+        }
+        return out
+    }
+
+    private fun samplePolylineAtFrac(pts: List<StitchPoint>, frac: Float): StitchPoint {
+        if (pts.size == 1) return pts[0]
+        val f = frac.coerceIn(0f, 1f)
+        val exactIdx = f * (pts.size - 1)
+        val i0 = floor(exactIdx).toInt().coerceIn(0, pts.size - 2)
+        val localT = exactIdx - i0
+        val p0 = pts[i0]
+        val p1 = pts[i0 + 1]
+        return StitchPoint(
+            x = p0.x + (p1.x - p0.x) * localT,
+            y = p0.y + (p1.y - p0.y) * localT,
+            kind = StitchKind.NORMAL,
+            colorIndex = p0.colorIndex
+        )
+    }
+
+    private fun thinPointsAlongRun(
+        pts: List<StitchPoint>,
+        minStepMm: Float,
+        mergeCollinearMaxMm: Float
+    ): List<StitchPoint> {
+        if (pts.size <= 2) return pts
+        val out = ArrayList<StitchPoint>(pts.size)
+        var lastKept = pts.first()
+        out.add(lastKept)
+
+        for (i in 1 until pts.lastIndex) {
+            val cur = pts[i]
+            val next = pts[i + 1]
+            val d = hypot(cur.x - lastKept.x, cur.y - lastKept.y)
+            val v1x = cur.x - lastKept.x
+            val v1y = cur.y - lastKept.y
+            val v2x = next.x - cur.x
+            val v2y = next.y - cur.y
+            val l1 = hypot(v1x, v1y)
+            val l2 = hypot(v2x, v2y)
+            val cosTurn = if (l1 > 1e-4f && l2 > 1e-4f) (v1x * v2x + v1y * v2y) / (l1 * l2) else 1f
+            val perpErr = ptToSegmentDist(cur.x, cur.y, lastKept.x, lastKept.y, next.x, next.y)
+
+            val skipShort = d < minStepMm && cosTurn > -0.35f
+            val skipCollinear = d < mergeCollinearMaxMm && cosTurn > 0.92f && perpErr < 0.22f
+            if (!skipShort && !skipCollinear) {
+                out.add(cur)
+                lastKept = cur
+            }
+        }
+        val tail = pts.last()
+        if (hypot(tail.x - lastKept.x, tail.y - lastKept.y) > 0.15f || out.size == 1) {
+            out.add(tail)
+        } else {
+            out[out.lastIndex] = tail
+        }
+        return out
+    }
+
+    private fun ptToSegmentDist(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val abx = bx - ax
+        val aby = by - ay
+        val ab2 = abx * abx + aby * aby
+        if (ab2 < 1e-6f) return hypot(px - ax, py - ay)
+        val t = (((px - ax) * abx + (py - ay) * aby) / ab2).coerceIn(0f, 1f)
+        val qx = ax + abx * t
+        val qy = ay + aby * t
+        return hypot(px - qx, py - qy)
     }
 
     /**

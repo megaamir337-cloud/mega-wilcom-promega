@@ -691,7 +691,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             doc.copy(
                 objects = doc.objects.map { obj ->
                     if (obj.id in ids && !obj.locked) {
-                        StitchEngine.regenerate(obj.copy(geometry = StitchEngine.scaleGeometry(obj.geometry, sx, sy, pivot)))
+                        StitchEngine.scaleObjectWithDensity(obj, sx, sy, pivot)
                     } else obj
                 }
             )
@@ -708,7 +708,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 objects = doc.objects.map { obj ->
                     if (obj.id in ids && !obj.locked) {
                         val p = pivot ?: StitchEngine.boundsOfObject(obj).center
-                        StitchEngine.regenerate(obj.copy(geometry = StitchEngine.rotateGeometry(obj.geometry, deltaDeg, p)))
+                        StitchEngine.rotateObjectPreservingStitches(obj, deltaDeg, p)
                     } else obj
                 }
             )
@@ -724,7 +724,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 objects = doc.objects.map { obj ->
                     if (obj.id in ids && !obj.locked) {
                         val pivot = StitchEngine.boundsOfObject(obj).center
-                        StitchEngine.regenerate(obj.copy(geometry = StitchEngine.mirrorGeometry(obj.geometry, horizontal, pivot)))
+                        StitchEngine.mirrorObjectPreservingStitches(obj, horizontal, pivot)
                     } else obj
                 }
             )
@@ -786,11 +786,12 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             doc.copy(
                 objects = doc.objects.map { obj ->
                     if (obj.id in ids && !obj.locked) {
-                        StitchEngine.regenerate(obj.copy(params = transform(obj.params)))
+                        StitchEngine.updateObjectParamsRealistically(obj, transform(obj.params))
                     } else obj
                 }
             )
         }
+        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
     }
 
     fun updateSelectedExactSize(targetW: Float, targetH: Float, targetCx: Float, targetCy: Float) {
@@ -808,13 +809,13 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             doc.copy(
                 objects = doc.objects.map { o ->
                     if (o.id == obj.id) {
-                        val scaled = StitchEngine.scaleGeometry(o.geometry, sx, sy, b.center)
-                        val moved = StitchEngine.translateGeometry(scaled, dx, dy)
-                        StitchEngine.regenerate(o.copy(geometry = moved))
+                        val scaled = StitchEngine.scaleObjectWithDensity(o, sx, sy, b.center)
+                        StitchEngine.translateObjectFast(scaled, dx, dy)
                     } else o
                 }
             )
         }
+        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
     }
 
     // --- Sequence / Color-Object List Operations ---
@@ -1304,6 +1305,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val snapshot = _uiState.value
         val doc = snapshot.activeDoc
+        val prevStitches = doc.totalStitches
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
         viewModelScope.launch(Dispatchers.Default) {
             val resized = StitchEngine.resizeDesignObjects(
@@ -1315,17 +1317,22 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             )
             withContext(Dispatchers.Main) {
                 updateActiveDoc { resized }
-                val newBounds = _uiState.value.activeDoc.bounds
+                val updatedDoc = _uiState.value.activeDoc
+                val newBounds = updatedDoc.bounds
+                val newStitches = updatedDoc.totalStitches
                 if (wholeDesign && centerAtOrigin) {
-                    zoomToFit(_uiState.value.activeDoc)
+                    zoomToFit(updatedDoc)
+                }
+                if (_uiState.value.activeInnerSelection != null) {
+                    refreshAutoInnerSelection(clearClip = true)
                 }
                 val ar = _uiState.value.arabicUi
                 _uiState.update {
                     it.copy(
                         statusMessage = if (ar) {
-                            "تم تعديل الأبعاد: العرض %.1f × الطول %.1f مم".format(newBounds.width, newBounds.height)
+                            "تم تعديل الأبعاد: %.1f × %.1f مم • الغرز: %d ← %d".format(newBounds.width, newBounds.height, prevStitches, newStitches)
                         } else {
-                            "Resized: %.1f × %.1f mm".format(newBounds.width, newBounds.height)
+                            "Resized: %.1f × %.1f mm • Stitches: %d -> %d".format(newBounds.width, newBounds.height, prevStitches, newStitches)
                         }
                     )
                 }

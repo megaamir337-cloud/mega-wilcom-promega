@@ -1188,6 +1188,97 @@ class StitchEngineAndDstTest {
         assertTrue("Contour top ($cMinY) must wrap -134mm tightly", cMinY <= -133f && cMinY >= -137f)
         assertTrue("Contour bottom ($cMaxY) must wrap +134mm without clipping", cMaxY >= 133f && cMaxY <= 137f)
     }
+
+    @Test
+    fun resizeAdjustsStitchCountRealisticallyForParametricAndRawBlocks() {
+        // 1. Parametric document (sample crest)
+        val crest = SampleDesigns.createWilcomCrestDesign()
+        val origCrestStitches = crest.totalStitches
+        val shrunkCrest = StitchEngine.resizeDesignObjects(crest, emptySet(), 0.55f, 0.55f, centerAtOrigin = true)
+        val enlargedCrest = StitchEngine.resizeDesignObjects(crest, emptySet(), 1.65f, 1.65f, centerAtOrigin = true)
+        assertTrue(
+            "Shrunk parametric stitch count (${shrunkCrest.totalStitches}) must be realistically smaller than $origCrestStitches",
+            shrunkCrest.totalStitches < (origCrestStitches * 0.72f).toInt()
+        )
+        assertTrue(
+            "Enlarged parametric stitch count (${enlargedCrest.totalStitches}) must be realistically larger than $origCrestStitches",
+            enlargedCrest.totalStitches > (origCrestStitches * 1.45f).toInt()
+        )
+
+        // 2. Imported DST / RawStitchBlock (back-and-forth Tatami fill + Satin zigzag + TRIM marker)
+        val rawStitches = ArrayList<StitchPoint>(500)
+        // 30 Tatami rows at 0.40mm row spacing (24mm wide with 3.0mm stitches)
+        for (row in 0 until 30) {
+            val y = row * 0.40f
+            val xs = if (row % 2 == 0) (0..8).map { it * 3.0f } else (8 downTo 0).map { it * 3.0f }
+            for (x in xs) {
+                rawStitches.add(StitchPoint(x = x, y = y, kind = StitchKind.NORMAL, colorIndex = 0))
+            }
+        }
+        // TRIM + Satin zigzag column (16 pairs at 0.40mm advance, 3.0mm width)
+        rawStitches.add(StitchPoint(x = 30f, y = 0f, kind = StitchKind.TRIM, colorIndex = 0))
+        for (k in 0 until 16) {
+            val y = k * 0.40f
+            rawStitches.add(StitchPoint(x = 30f, y = y, kind = StitchKind.NORMAL, colorIndex = 0))
+            rawStitches.add(StitchPoint(x = 33f, y = y, kind = StitchKind.NORMAL, colorIndex = 0))
+        }
+
+        val rawObj = EmbroideryObject(
+            id = "dst_fill_satin",
+            name = "Imported Fill+Satin",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(rawStitches.map { PointMm(it.x, it.y) }),
+            params = StitchParams(),
+            cachedStitches = rawStitches
+        )
+        val origCount = rawObj.stitchCount
+        val origBounds = StitchEngine.boundsOfObject(rawObj)
+
+        val shrunkRaw = StitchEngine.scaleObjectWithDensity(rawObj, 0.5f, 0.5f, origBounds.center)
+        val enlargedRaw = StitchEngine.scaleObjectWithDensity(rawObj, 1.8f, 1.8f, origBounds.center)
+
+        assertTrue(
+            "Shrunk DST raw block (${shrunkRaw.stitchCount}) must decrease stitches realistically vs $origCount",
+            shrunkRaw.stitchCount < (origCount * 0.70f).toInt()
+        )
+        assertTrue(
+            "Enlarged DST raw block (${enlargedRaw.stitchCount}) must increase stitches realistically vs $origCount",
+            enlargedRaw.stitchCount > (origCount * 1.45f).toInt()
+        )
+
+        // Verify TRIM marker is preserved across both shrink and enlarge!
+        assertTrue(shrunkRaw.cachedStitches.any { it.kind == StitchKind.TRIM })
+        assertTrue(enlargedRaw.cachedStitches.any { it.kind == StitchKind.TRIM })
+
+        // Verify exact scaled dimensions
+        val sb = StitchEngine.boundsOfObject(shrunkRaw)
+        val eb = StitchEngine.boundsOfObject(enlargedRaw)
+        assertEquals(origBounds.width * 0.5f, sb.width, 0.8f)
+        assertEquals(origBounds.height * 0.5f, sb.height, 0.8f)
+        assertEquals(origBounds.width * 1.8f, eb.width, 0.8f)
+        assertEquals(origBounds.height * 1.8f, eb.height, 0.8f)
+
+        // 3. RawStitchBlock rotation preserves TRIM and params update realistically converts / tunes density
+        val rotatedRaw = StitchEngine.rotateObjectPreservingStitches(rawObj, 90f, origBounds.center)
+        assertTrue(rotatedRaw.cachedStitches.any { it.kind == StitchKind.TRIM })
+
+        val sparserRaw = StitchEngine.updateObjectParamsRealistically(
+            rawObj,
+            rawObj.params.copy(stitchSpacingMm = 0.80f)
+        )
+        assertTrue(
+            "Increasing stitchSpacingMm on RawStitchBlock should thin stitches (${sparserRaw.stitchCount} < $origCount)",
+            sparserRaw.stitchCount < origCount
+        )
+
+        val convertedSatin = StitchEngine.updateObjectParamsRealistically(
+            rawObj,
+            rawObj.params.copy(stitchType = StitchType.CHENILLE_MOSS)
+        )
+        assertEquals(StitchType.CHENILLE_MOSS, convertedSatin.params.stitchType)
+        assertTrue(convertedSatin.stitchCount > 20)
+    }
 }
 
 
