@@ -7,7 +7,9 @@ import com.example.engine.StitchEngine
 import com.example.model.EmbroideryObject
 import com.example.model.ObjectGeometry
 import com.example.model.PointMm
+import com.example.model.StitchKind
 import com.example.model.StitchParams
+import com.example.model.StitchPoint
 import com.example.model.StitchType
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
@@ -1126,6 +1128,65 @@ class StitchEngineAndDstTest {
         // Deselecting clears inner selection
         vm.deselectAll()
         assertNull(vm.uiState.value.activeInnerSelection)
+    }
+
+    @Test
+    fun largeDesignFullBoundsContourWithoutClippingOrNoise() {
+        // Simulates a large 222x268mm floral DST design with an outer star-like silhouette + small stitch gaps
+        val stitches = ArrayList<StitchPoint>(4000)
+        // Center stem spanning the full height [-134mm .. +134mm]
+        for (i in 0..268) {
+            val y = -134f + i.toFloat()
+            stitches.add(StitchPoint(x = -4f, y = y, kind = StitchKind.NORMAL))
+            stitches.add(StitchPoint(x = 4f, y = y, kind = StitchKind.NORMAL))
+        }
+        // Wide petals spanning [-111mm .. +111mm] at bottom-right & bottom-left
+        for (i in 0..222) {
+            val x = -111f + i.toFloat()
+            val yWave = 55f + kotlin.math.sin(x * 0.08f) * 28f
+            stitches.add(StitchPoint(x = x, y = yWave - 5f, kind = StitchKind.NORMAL))
+            stitches.add(StitchPoint(x = x, y = yWave + 5f, kind = StitchKind.NORMAL))
+        }
+        // Bottom finial ring near y=+130mm and right wing tip near x=+111mm
+        for (a in 0 until 72) {
+            val rad = (a * 5.0 * Math.PI / 180.0).toFloat()
+            stitches.add(
+                StitchPoint(
+                    x = 95f + kotlin.math.cos(rad) * 16f,
+                    y = 116f + kotlin.math.sin(rad) * 18f,
+                    kind = StitchKind.NORMAL
+                )
+            )
+        }
+        val obj = EmbroideryObject(
+            id = "large_dst_test",
+            name = "Large Floral DST",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(stitches.map { PointMm(it.x, it.y) }),
+            params = StitchParams(),
+            cachedStitches = stitches
+        )
+
+        val result = WilcomStudioAutoInnerEngine.applyAutoInnerForObjects(
+            objects = listOf(obj),
+            selectedObjectIds = setOf(obj.id),
+            customInsetMm = null
+        )
+        assertNotNull(result)
+        result!!
+        val mainContour = result.innerContoursMm.firstOrNull()
+        assertNotNull("Expected extracted contour", mainContour)
+        val cMinX = result.innerContoursMm.flatten().minOf { it.x }
+        val cMaxX = result.innerContoursMm.flatten().maxOf { it.x }
+        val cMinY = result.innerContoursMm.flatten().minOf { it.y }
+        val cMaxY = result.innerContoursMm.flatten().maxOf { it.y }
+
+        // Must wrap the full right (+111mm) and bottom (+134mm) edges with zero truncation!
+        assertTrue("Contour left ($cMinX) must wrap -111mm tightly", cMinX <= -110f && cMinX >= -114f)
+        assertTrue("Contour right ($cMaxX) must wrap +111mm without clipping", cMaxX >= 110f && cMaxX <= 114f)
+        assertTrue("Contour top ($cMinY) must wrap -134mm tightly", cMinY <= -133f && cMinY >= -137f)
+        assertTrue("Contour bottom ($cMaxY) must wrap +134mm without clipping", cMaxY >= 133f && cMaxY <= 137f)
     }
 }
 

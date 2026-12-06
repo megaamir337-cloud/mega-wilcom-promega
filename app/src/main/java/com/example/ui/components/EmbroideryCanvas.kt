@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -843,16 +844,16 @@ fun EmbroideryCanvasViewport(
 
                     // 5. Selection Bounding Box & Handles OR Reshape Nodes
                     val sel = state.selectedObject
+                    val activeInner = state.activeInnerSelection
                     if (sel != null && !state.slowRedraw.active) {
                         if (state.activeTool == ToolMode.RESHAPE) {
                             drawReshapeOverlay(sel, ::mmToPx, pxPerMm)
-                        } else {
+                        } else if (activeInner == null) {
                             drawSelectionOverlay(sel, ::mmToPx)
                         }
                     }
 
-                    // 5b. Auto Inner Selection (Outer Structure Frame + Inward Inner Frame + Highlighted Stitches)
-                    val activeInner = state.activeInnerSelection
+                    // 5b. Auto Inner Selection (Outer Structure Frame + Tight Edge-Hugging Silhouette Contour)
                     if (activeInner != null && !state.slowRedraw.active && state.activeTool != ToolMode.RESHAPE) {
                         drawAutoInnerSelectionOverlay(
                             inner = activeInner,
@@ -1329,112 +1330,123 @@ fun EmbroideryCanvasViewport(
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(10.dp)
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .widthIn(max = 520.dp)
                             .testTag("auto_inner_floating_bar"),
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                         tonalElevation = 8.dp
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.CropFree,
-                                contentDescription = null,
-                                tint = StudioSelectGreen,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (ar) {
-                                    if (inner.customInsetMm == null) {
-                                        "محيط تلقائي حول الرسمة: ${inner.selectedStitchCount} غرزة"
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CropFree,
+                                    contentDescription = null,
+                                    tint = Color(0xFF22D3EE),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (ar) {
+                                        if (inner.customInsetMm == null) {
+                                            "محيط حواف الرسمة: ${inner.selectedStitchCount} غرزة"
+                                        } else {
+                                            "تحديد داخلي: ${inner.selectedStitchCount} غرزة (-${"%.1f".format(inner.insetMm)} مم)"
+                                        }
                                     } else {
-                                        "تحديد داخلي: ${inner.selectedStitchCount} غرزة (-${"%.1f".format(inner.insetMm)} مم)"
-                                    }
-                                } else {
-                                    if (inner.customInsetMm == null) {
-                                        "Auto Silhouette: ${inner.selectedStitchCount} st"
-                                    } else {
-                                        "Auto Inner: ${inner.selectedStitchCount} st (-${"%.1f".format(inner.insetMm)} mm)"
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color(0xFF06B6D4)
-                            )
-
-                            val insetPresets: List<Pair<String, Float?>> = listOf(
-                                (if (ar) "تلقائي (محيط)" else "Auto Contour") to null,
-                                "2mm" to 2.0f,
-                                "4mm" to 4.0f,
-                                "6mm" to 6.0f,
-                                "10mm" to 10.0f
-                            )
-                            for ((label, valMm) in insetPresets) {
-                                val selectedChip = state.autoInnerInsetMm == valMm
+                                        if (inner.customInsetMm == null) {
+                                            "Edge Contour: ${inner.selectedStitchCount} st"
+                                        } else {
+                                            "Auto Inner: ${inner.selectedStitchCount} st (-${"%.1f".format(inner.insetMm)} mm)"
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color(0xFF38BDF8),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 FilledTonalButton(
-                                    onClick = { onSetAutoInnerInsetMm(valMm) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = if (selectedChip) Color(0xFF0891B2) else MaterialTheme.colorScheme.surfaceVariant,
-                                        contentColor = if (selectedChip) Color.White else MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    modifier = Modifier.height(30.dp)
+                                    onClick = onDismissInnerSelection,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .testTag("dismiss_inner_selection_btn")
                                 ) {
-                                    Text(label, style = MaterialTheme.typography.labelSmall)
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = if (ar) "إغلاق التحديد الداخلي" else "Dismiss inner selection",
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                 }
                             }
 
-                            Button(
-                                onClick = { onConvertContourToBorder(false) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
-                                modifier = Modifier
-                                    .height(32.dp)
-                                    .testTag("contour_to_border_btn")
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(if (ar) "تحويل لبرواز" else "To Border", style = MaterialTheme.typography.labelSmall)
-                            }
-
-                            Button(
-                                onClick = onIsolateInnerSelection,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
-                                modifier = Modifier
-                                    .height(32.dp)
-                                    .testTag("isolate_inner_part_btn")
-                            ) {
-                                Text(if (ar) "فصل الداخلي" else "Isolate", style = MaterialTheme.typography.labelSmall)
-                            }
-
-                            Button(
-                                onClick = onDeleteInnerStitches,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
-                                modifier = Modifier
-                                    .height(32.dp)
-                                    .testTag("delete_inner_stitches_btn")
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (ar) "حذف" else "Delete", style = MaterialTheme.typography.labelSmall)
-                            }
-
-                            FilledTonalButton(
-                                onClick = onDismissInnerSelection,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .height(32.dp)
-                                    .testTag("dismiss_inner_selection_btn")
-                            ) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = if (ar) "إغلاق التحديد الداخلي" else "Dismiss inner selection",
-                                    modifier = Modifier.size(15.dp)
+                                val insetPresets: List<Pair<String, Float?>> = listOf(
+                                    (if (ar) "محيط الحواف" else "Edge Contour") to null,
+                                    "2mm" to 2.0f,
+                                    "4mm" to 4.0f,
+                                    "6mm" to 6.0f,
+                                    "10mm" to 10.0f
                                 )
+                                for ((label, valMm) in insetPresets) {
+                                    val selectedChip = state.autoInnerInsetMm == valMm
+                                    FilledTonalButton(
+                                        onClick = { onSetAutoInnerInsetMm(valMm) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = if (selectedChip) Color(0xFF0891B2) else MaterialTheme.colorScheme.surfaceVariant,
+                                            contentColor = if (selectedChip) Color.White else MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text(label, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+
+                                Button(
+                                    onClick = { onConvertContourToBorder(false) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .testTag("contour_to_border_btn")
+                                ) {
+                                    Text(if (ar) "تحويل لبرواز" else "To Border", style = MaterialTheme.typography.labelSmall)
+                                }
+
+                                Button(
+                                    onClick = onIsolateInnerSelection,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .testTag("isolate_inner_part_btn")
+                                ) {
+                                    Text(if (ar) "فصل الداخلي" else "Isolate", style = MaterialTheme.typography.labelSmall)
+                                }
+
+                                Button(
+                                    onClick = onDeleteInnerStitches,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .testTag("delete_inner_stitches_btn")
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (ar) "حذف" else "Delete", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
@@ -2383,26 +2395,24 @@ private fun DrawScope.drawAutoInnerSelectionOverlay(
         drawCircle(outerCyan, radius = 3.5f, center = mp)
     }
 
-    // 2. تمييز الغرز المحددة داخل المحيط
-    val coords = inner.selectedPreviewPointsMm
-    if (coords.size >= 2) {
-        val pts = ArrayList<Offset>(coords.size / 2)
-        var i = 0
-        while (i + 1 < coords.size) {
-            pts.add(mmToPx(PointMm(coords[i], coords[i + 1])))
-            i += 2
+    // 2. تمييز الغرز المحددة داخل الإزاحة (في وضع القص الداخلي فقط حتى يبرز محيط الحواف المضيء بوضوح)
+    if (inner.customInsetMm != null) {
+        val coords = inner.selectedPreviewPointsMm
+        if (coords.size >= 2) {
+            val pts = ArrayList<Offset>(coords.size / 2)
+            var i = 0
+            while (i + 1 < coords.size) {
+                pts.add(mmToPx(PointMm(coords[i], coords[i + 1])))
+                i += 2
+            }
+            drawPoints(
+                points = pts,
+                pointMode = PointMode.Points,
+                color = StudioSelectGreen.copy(alpha = 0.72f),
+                strokeWidth = 4.5f,
+                cap = StrokeCap.Round
+            )
         }
-        drawPoints(
-            points = pts,
-            pointMode = PointMode.Points,
-            color = if (inner.customInsetMm != null) {
-                StudioSelectGreen.copy(alpha = 0.72f)
-            } else {
-                outerCyan.copy(alpha = 0.38f)
-            },
-            strokeWidth = if (inner.customInsetMm != null) 4.8f else 3.2f,
-            cap = StrokeCap.Round
-        )
     }
 
     // 3. مسارات التحديد الداخلي الملتفة بدقة حول منحنيات وأطراف الرسمة (Silhouette Contours)

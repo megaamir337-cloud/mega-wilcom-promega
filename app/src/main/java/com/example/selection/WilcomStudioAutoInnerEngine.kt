@@ -433,18 +433,21 @@ object WilcomStudioAutoInnerEngine {
         val widthMm = (maxX - minX).coerceAtLeast(1.0f)
         val heightMm = (maxY - minY).coerceAtLeast(1.0f)
         val maxDim = max(widthMm, heightMm)
-        val cellMm = (maxDim / 110f).coerceIn(0.45f, 1.5f)
-        val padCells = 5
+        val padCells = 6
+        val maxGridDim = 240
+        val usableCells = maxGridDim - padCells * 2 - 2
+        // نحسب حجم الخلية بناءً على كامل أبعاد التصميم بدون اقتصاص أي جزء مهما كبر مقاس التصميم
+        val cellMm = max(0.25f, maxDim / usableCells.toFloat())
         val originX = minX - padCells * cellMm
         val originY = minY - padCells * cellMm
-        val cols = (ceil(widthMm / cellMm).toInt() + padCells * 2 + 2).coerceIn(16, 130)
-        val rows = (ceil(heightMm / cellMm).toInt() + padCells * 2 + 2).coerceIn(16, 130)
+        val cols = (ceil(widthMm / cellMm).toInt() + padCells * 2 + 2).coerceIn(18, maxGridDim)
+        val rows = (ceil(heightMm / cellMm).toInt() + padCells * 2 + 2).coerceIn(18, maxGridDim)
 
         val mask = ByteArray(cols * rows)
 
         fun stampMm(x: Float, y: Float) {
-            val gx = ((x - originX) / cellMm).toInt()
-            val gy = ((y - originY) / cellMm).toInt()
+            val gx = ((x - originX) / cellMm).roundToInt()
+            val gy = ((y - originY) / cellMm).roundToInt()
             if (gx in 2 until (cols - 2) && gy in 2 until (rows - 2)) {
                 mask[gy * cols + gx] = 1
             }
@@ -476,8 +479,8 @@ object WilcomStudioAutoInnerEngine {
                     val dx = st.x - prevX
                     val dy = st.y - prevY
                     val dist = hypot(dx, dy)
-                    if (dist > cellMm * 0.55f && dist <= 8.5f) {
-                        val steps = ceil(dist / (cellMm * 0.55f)).toInt().coerceIn(1, 28)
+                    if (dist > cellMm * 0.40f && dist <= 10.0f) {
+                        val steps = ceil(dist / (cellMm * 0.40f)).toInt().coerceIn(1, 48)
                         for (s in 1 until steps) {
                             val t = s.toFloat() / steps.toFloat()
                             stampMm(prevX + dx * t, prevY + dy * t)
@@ -490,66 +493,184 @@ object WilcomStudioAutoInnerEngine {
             }
         }
 
-        // Morphological closing / tight wrapping around embroidery stitches
-        var cur = dilateMask(mask, cols, rows, radiusCells = 1)
+        // إغلاق الفجوات الدقيقة داخل الغرز بدون نفخ الحواف الخارجية (Closing: dilate ثم erode)
+        var cur = erodeMask(dilateMask(mask, cols, rows, 1), cols, rows, 1)
+        // ملء الثقوب الداخلية الصغيرة الناتجة عن تباعد الغرز حتى لا تظهر حلقات عشوائية
+        cur = fillSmallInteriorHoles(cur, cols, rows, cellMm, minOpenHoleAreaMm2 = 42.0f)
+
         if (inwardInsetMm > 0.25f) {
-            // Fill small internal stitch gaps first, then erode inward by requested mm
-            val closed = erodeMask(dilateMask(cur, cols, rows, 1), cols, rows, 1)
-            val erodeCells = (inwardInsetMm / cellMm).roundToInt().coerceIn(1, 8)
-            val eroded = erodeMask(closed, cols, rows, erodeCells)
+            val erodeCells = (inwardInsetMm / cellMm).roundToInt().coerceIn(1, 14)
+            val eroded = erodeMask(cur, cols, rows, erodeCells)
             if (eroded.any { it.toInt() != 0 }) {
                 cur = eroded
             }
-        } else {
-            // Mild closing pass to bridge stitch-row gaps while keeping branches, petals & bays distinct
-            cur = erodeMask(dilateMask(cur, cols, rows, 1), cols, rows, 1)
         }
 
-        // Clear outermost boundary ring so every Marching Squares contour closes cleanly
+        // تفريغ حلقتين على الحدود لضمان إغلاق كل مسار بشكل رياضي سليم
         for (x in 0 until cols) {
             cur[x] = 0
+            cur[cols + x] = 0
             cur[(rows - 1) * cols + x] = 0
+            cur[(rows - 2) * cols + x] = 0
         }
         for (y in 0 until rows) {
             cur[y * cols] = 0
+            cur[y * cols + 1] = 0
             cur[y * cols + (cols - 1)] = 0
+            cur[y * cols + (cols - 2)] = 0
         }
 
-        // Smooth 3x3 scalar field for crisp curved sub-cell contour extraction
+        // حقل جاوسي 3x3 متوازن لتنعيم حواف المحيط مع إبقائها ملاصقة تماماً لحواف الرسمة
         val field = FloatArray(cols * rows)
         for (y in 1 until rows - 1) {
             val rowOff = y * cols
+            val rUp = (y - 1) * cols
+            val rDn = (y + 1) * cols
             for (x in 1 until cols - 1) {
-                var sum = 0
-                for (dy in -1..1) {
-                    val rOff = (y + dy) * cols
-                    sum += cur[rOff + x - 1].toInt()
-                    sum += cur[rOff + x].toInt()
-                    sum += cur[rOff + x + 1].toInt()
-                }
-                field[rowOff + x] = sum / 9.0f
+                val sum =
+                    cur[rUp + x - 1].toInt() + 2 * cur[rUp + x].toInt() + cur[rUp + x + 1].toInt() +
+                        2 * cur[rowOff + x - 1].toInt() + 4 * cur[rowOff + x].toInt() + 2 * cur[rowOff + x + 1].toInt() +
+                        cur[rDn + x - 1].toInt() + 2 * cur[rDn + x].toInt() + cur[rDn + x + 1].toInt()
+                field[rowOff + x] = sum / 16.0f
             }
         }
 
-        val loops = traceMarchingSquaresLoops(field, cols, rows, originX, originY, cellMm, iso = 0.34f)
+        // مستوى 0.32 يحافظ على اتصال الفروع الرقيقة المائلة ويلتف ملاصقاً لحافة الرسمة (~0.7 مم)
+        val iso = if (inwardInsetMm > 0.25f) 0.48f else 0.32f
+        val loops = traceMarchingSquaresLoops(field, cols, rows, originX, originY, cellMm, iso = iso)
         if (loops.isEmpty()) {
             return SilhouetteResult(emptyList())
         }
 
-        // Simplify & Chaikin-smooth every closed loop
+        val simpEps = (cellMm * 0.25f).coerceIn(0.15f, 0.45f)
         val smoothed = ArrayList<List<PointMm>>(loops.size)
         for (rawLoop in loops) {
             val perim = closedLoopPerimeter(rawLoop)
-            if (rawLoop.size < 5 || perim < 4.5f) continue
-            val simp = simplifyClosedLoop(rawLoop, epsilonMm = cellMm * 0.42f)
+            if (rawLoop.size < 5 || perim < 6.0f) continue
+            val simp = simplifyClosedLoop(rawLoop, epsilonMm = simpEps)
             val smooth = chaikinSmoothClosedLoop(simp, passes = 2)
             if (smooth.size >= 4) {
                 smoothed.add(smooth)
             }
         }
         smoothed.sortByDescending { closedLoopPerimeter(it) }
-        val capped = if (smoothed.size > 24) smoothed.subList(0, 24) else smoothed
+        val capped = if (smoothed.size > 32) smoothed.subList(0, 32) else smoothed
         return SilhouetteResult(capped)
+    }
+
+    private fun fillSmallInteriorHoles(
+        src: ByteArray,
+        cols: Int,
+        rows: Int,
+        cellMm: Float,
+        minOpenHoleAreaMm2: Float
+    ): ByteArray {
+        val out = src.copyOf()
+        val total = cols * rows
+        val visited = BooleanArray(total)
+        val queue = IntArray(total)
+
+        // 1. غمر الخلفية الخارجية من الحواف (4-connected)
+        var head = 0
+        var tail = 0
+        if (out[0].toInt() == 0) {
+            visited[0] = true
+            queue[tail++] = 0
+        }
+        while (head < tail) {
+            val idx = queue[head++]
+            val x = idx % cols
+            val y = idx / cols
+            if (x > 0) {
+                val n = idx - 1
+                if (!visited[n] && out[n].toInt() == 0) {
+                    visited[n] = true
+                    queue[tail++] = n
+                }
+            }
+            if (x + 1 < cols) {
+                val n = idx + 1
+                if (!visited[n] && out[n].toInt() == 0) {
+                    visited[n] = true
+                    queue[tail++] = n
+                }
+            }
+            if (y > 0) {
+                val n = idx - cols
+                if (!visited[n] && out[n].toInt() == 0) {
+                    visited[n] = true
+                    queue[tail++] = n
+                }
+            }
+            if (y + 1 < rows) {
+                val n = idx + cols
+                if (!visited[n] && out[n].toInt() == 0) {
+                    visited[n] = true
+                    queue[tail++] = n
+                }
+            }
+        }
+
+        // 2. أي فجوة داخلية مساحتها صغيرة أو شق ضيق تُملأ لتجنب الخطوط العشوائية داخل الزخرفة
+        val cellAreaMm2 = cellMm * cellMm
+        val comp = IntArray(total)
+        for (start in 0 until total) {
+            if (visited[start] || out[start].toInt() != 0) continue
+            var cHead = 0
+            var cTail = 0
+            visited[start] = true
+            comp[cTail++] = start
+            var hasCoreCell = false
+
+            while (cHead < cTail) {
+                val idx = comp[cHead++]
+                val x = idx % cols
+                val y = idx / cols
+                if (x in 1 until cols - 1 && y in 1 until rows - 1) {
+                    if (out[idx - 1].toInt() == 0 && out[idx + 1].toInt() == 0 &&
+                        out[idx - cols].toInt() == 0 && out[idx + cols].toInt() == 0
+                    ) {
+                        hasCoreCell = true
+                    }
+                }
+                if (x > 0) {
+                    val n = idx - 1
+                    if (!visited[n] && out[n].toInt() == 0) {
+                        visited[n] = true
+                        comp[cTail++] = n
+                    }
+                }
+                if (x + 1 < cols) {
+                    val n = idx + 1
+                    if (!visited[n] && out[n].toInt() == 0) {
+                        visited[n] = true
+                        comp[cTail++] = n
+                    }
+                }
+                if (y > 0) {
+                    val n = idx - cols
+                    if (!visited[n] && out[n].toInt() == 0) {
+                        visited[n] = true
+                        comp[cTail++] = n
+                    }
+                }
+                if (y + 1 < rows) {
+                    val n = idx + cols
+                    if (!visited[n] && out[n].toInt() == 0) {
+                        visited[n] = true
+                        comp[cTail++] = n
+                    }
+                }
+            }
+
+            val areaMm2 = cTail * cellAreaMm2
+            if (!hasCoreCell || areaMm2 < minOpenHoleAreaMm2) {
+                for (k in 0 until cTail) {
+                    out[comp[k]] = 1
+                }
+            }
+        }
+        return out
     }
 
     private fun dilateMask(src: ByteArray, cols: Int, rows: Int, radiusCells: Int): ByteArray {
