@@ -104,6 +104,7 @@ data class WilcomUiState(
     val showBackdrop: Boolean = true,
     val machineFormat: MachineFormat = MachineFormat.DST,
     val arabicUi: Boolean = true,
+    val editLocked: Boolean = false,
     val autoInnerSelectionEnabled: Boolean = true,
     val autoInnerInsetMm: Float? = null,
     val activeOuterClipBoundsMm: RectMm? = null,
@@ -133,12 +134,47 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     private val redoStacks = mutableMapOf<String, ArrayDeque<DesignDocument>>()
     private var playbackJob: Job? = null
     private var autoInnerJob: Job? = null
+    private var splitColorJob: Job? = null
     private var nextDesignCounter = 2
     private var viewportWidthPx: Float = 800f
     private var viewportHeightPx: Float = 800f
     private var lastBasePxPerMm: Float = 3.2f
     private var hasAutoFittedFirstViewport = false
     private var customStartKeepColorGrouping: Boolean = true
+
+    private fun guardEditUnlocked(): Boolean {
+        if (!_uiState.value.editLocked) return true
+        _uiState.update {
+            it.copy(
+                statusMessage = if (it.arabicUi) {
+                    "التعديل مقفول — حرّك وكبّر براحتك أو اضغط فك القفل"
+                } else {
+                    "Edit Lock ON — pan/zoom safely or tap Unlock to edit"
+                }
+            )
+        }
+        return false
+    }
+
+    fun toggleEditLock() {
+        _uiState.update { state ->
+            val next = !state.editLocked
+            val ar = state.arabicUi
+            state.copy(
+                editLocked = next,
+                draftPoints = emptyList(),
+                draftColumnPairs = emptyList(),
+                pendingLeftPoint = null,
+                statusMessage = if (next) {
+                    if (ar) "🔒 تم قفل التعديل — حرّك وكبّر الرسمة براحتك بدون تغيير الغرز"
+                    else "🔒 Edit Lock ON — pan & zoom freely without altering stitches"
+                } else {
+                    if (ar) "🔓 تم فك قفل التعديل — يمكنك التعديل الآن"
+                    else "🔓 Edit Lock OFF — editing unlocked"
+                }
+            )
+        }
+    }
 
     private fun pushUndo(doc: DesignDocument) {
         val stack = undoStacks.getOrPut(doc.id) { ArrayDeque() }
@@ -221,7 +257,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     fun setActiveColor(colorIndex: Int) {
         val state = _uiState.value
         _uiState.update { it.copy(activeColorIndex = colorIndex) }
-        if (state.selectedObjectIds.isNotEmpty()) {
+        if (state.selectedObjectIds.isNotEmpty() && !state.editLocked) {
             updateActiveDoc { doc ->
                 doc.copy(
                     objects = doc.objects.map { obj ->
@@ -298,10 +334,12 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setZoomAndPan(zoom: Float, panMm: PointMm) {
+        val safeZoom = if (zoom.isFinite()) zoom.coerceIn(0.05f, 18.0f) else 1.0f
+        val safePan = if (panMm.x.isFinite() && panMm.y.isFinite()) panMm else PointMm(0f, 0f)
         _uiState.update {
             it.copy(
-                zoom = zoom.coerceIn(0.05f, 25.0f),
-                panMm = panMm
+                zoom = safeZoom,
+                panMm = safePan
             )
         }
     }
@@ -309,7 +347,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     fun zoomIn() = setZoomAndPan(_uiState.value.zoom * 1.35f, _uiState.value.panMm)
     fun zoomOut() = setZoomAndPan(_uiState.value.zoom / 1.35f, _uiState.value.panMm)
     fun zoom100() = setZoomAndPan(1.0f, PointMm(0f, 0f))
-    fun setZoomPercent(percent: Int) = setZoomAndPan(percent.coerceIn(5, 2500) / 100f, _uiState.value.panMm)
+    fun setZoomPercent(percent: Int) = setZoomAndPan(percent.coerceIn(5, 1800) / 100f, _uiState.value.panMm)
 
     fun zoomToRect(
         p1Mm: PointMm,
@@ -326,12 +364,12 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val boxW = abs(p2Mm.x - p1Mm.x)
         val boxH = abs(p2Mm.y - p1Mm.y)
         if (boxW < 2f || boxH < 2f || viewportWidthPx <= 0f || viewportHeightPx <= 0f || basePxPerMm <= 0f) {
-            val z = (_uiState.value.zoom * 1.55f).coerceIn(0.05f, 25.0f)
+            val z = (_uiState.value.zoom * 1.55f).coerceIn(0.05f, 18.0f)
             setZoomAndPan(z, PointMm(-p1Mm.x, -p1Mm.y))
             return
         }
         val fitScalePx = min(viewportWidthPx * 0.85f / boxW, viewportHeightPx * 0.85f / boxH)
-        val targetZoom = (fitScalePx / basePxPerMm).coerceIn(0.05f, 25.0f)
+        val targetZoom = (fitScalePx / basePxPerMm).coerceIn(0.05f, 18.0f)
         val cx = (p1Mm.x + p2Mm.x) * 0.5f
         val cy = (p1Mm.y + p2Mm.y) * 0.5f
         setZoomAndPan(targetZoom, PointMm(-cx, -cy))
@@ -348,7 +386,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             (viewportWidthPx * 0.84f) / targetW,
             (viewportHeightPx * 0.82f) / targetH
         )
-        val fitZoom = (fitScalePx / lastBasePxPerMm.coerceAtLeast(1f)).coerceIn(0.05f, 25.0f)
+        val fitZoom = (fitScalePx / lastBasePxPerMm.coerceAtLeast(1f)).coerceIn(0.05f, 18.0f)
         val cx = if (!hasObjs) 0f else b.centerX
         val cy = if (!hasObjs) 0f else b.centerY
         setZoomAndPan(fitZoom, PointMm(-cx, -cy))
@@ -356,6 +394,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Digitizing Draft Points ---
     fun addDraftPoint(pt: PointMm) {
+        if (!guardEditUnlocked()) return
         val state = _uiState.value
         if (state.activeTool == ToolMode.INPUT_A) {
             val pending = state.pendingLeftPoint
@@ -405,6 +444,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun finishDraft() {
+        if (!guardEditUnlocked()) return
         val state = _uiState.value
         val fabric = ThreadCatalog.fabricById(state.activeDoc.fabricId)
         val colorIdx = state.activeColorIndex
@@ -492,6 +532,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addDrawnPrimitive(tool: ToolMode, p1: PointMm, p2: PointMm) {
+        if (!guardEditUnlocked()) return
         val w = abs(p2.x - p1.x)
         val h = abs(p2.y - p1.y)
         if (w < 2f && h < 2f) return
@@ -541,6 +582,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         arcRadiusMm: Float,
         stitchType: StitchType
     ) {
+        if (!guardEditUnlocked()) return
         val state = _uiState.value
         val objCount = state.activeDoc.objects.size + 1
         val obj = StitchEngine.regenerate(
@@ -570,6 +612,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addMonogramObject(initials: String, frameStyle: Int, heightMm: Float) {
+        if (!guardEditUnlocked()) return
         val state = _uiState.value
         val fabric = ThreadCatalog.fabricById(state.activeDoc.fabricId)
         val clean = initials.uppercase().take(3).ifBlank { "W" }
@@ -630,6 +673,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Interactive Transform & Reshape ---
     fun translateSelected(dx: Float, dy: Float, recordUndo: Boolean = false) {
+        if (!guardEditUnlocked()) return
         val ids = _uiState.value.selectedObjectIds
         if (ids.isEmpty()) return
         updateActiveDoc(recordUndo = recordUndo) { doc ->
@@ -680,11 +724,13 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun commitUndoSnapshotBeforeDrag() {
+        if (_uiState.value.editLocked) return
         pushUndo(_uiState.value.activeDoc)
         _uiState.update { it.copy(canUndo = true, canRedo = false) }
     }
 
     fun scaleSelected(sx: Float, sy: Float, pivot: PointMm, recordUndo: Boolean = false) {
+        if (!guardEditUnlocked()) return
         val ids = _uiState.value.selectedObjectIds
         if (ids.isEmpty()) return
         updateActiveDoc(recordUndo = recordUndo) { doc ->
@@ -700,15 +746,22 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun rotateSelected(deltaDeg: Float, pivot: PointMm? = null, recordUndo: Boolean = true) {
+        if (!guardEditUnlocked()) return
         val state = _uiState.value
         val ids = state.selectedObjectIds
-        if (ids.isEmpty()) return
         updateActiveDoc(recordUndo = recordUndo) { doc ->
+            val targets = if (ids.isNotEmpty()) {
+                doc.objects.filter { it.id in ids && !it.locked }
+            } else {
+                doc.objects.filter { it.visible && !it.locked }
+            }
+            if (targets.isEmpty()) return@updateActiveDoc doc
+            val sharedPivot = pivot ?: StitchEngine.boundsOfObjects(targets).center
+            val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
             doc.copy(
                 objects = doc.objects.map { obj ->
-                    if (obj.id in ids && !obj.locked) {
-                        val p = pivot ?: StitchEngine.boundsOfObject(obj).center
-                        StitchEngine.rotateObjectPreservingStitches(obj, deltaDeg, p)
+                    if (obj.id in targetIds) {
+                        StitchEngine.rotateObjectPreservingStitches(obj, deltaDeg, sharedPivot)
                     } else obj
                 }
             )
@@ -717,14 +770,21 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun mirrorSelected(horizontal: Boolean) {
+        if (!guardEditUnlocked()) return
         val ids = _uiState.value.selectedObjectIds
-        if (ids.isEmpty()) return
         updateActiveDoc { doc ->
+            val targets = if (ids.isNotEmpty()) {
+                doc.objects.filter { it.id in ids && !it.locked }
+            } else {
+                doc.objects.filter { it.visible && !it.locked }
+            }
+            if (targets.isEmpty()) return@updateActiveDoc doc
+            val sharedPivot = StitchEngine.boundsOfObjects(targets).center
+            val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
             doc.copy(
                 objects = doc.objects.map { obj ->
-                    if (obj.id in ids && !obj.locked) {
-                        val pivot = StitchEngine.boundsOfObject(obj).center
-                        StitchEngine.mirrorObjectPreservingStitches(obj, horizontal, pivot)
+                    if (obj.id in targetIds) {
+                        StitchEngine.mirrorObjectPreservingStitches(obj, horizontal, sharedPivot)
                     } else obj
                 }
             )
@@ -733,6 +793,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun alignSelectedToHoop() {
+        if (!guardEditUnlocked()) return
         val ids = _uiState.value.selectedObjectIds
         if (ids.isEmpty()) return
         val selected = _uiState.value.activeDoc.objects.filter { it.id in ids && !it.locked }
@@ -745,6 +806,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateReshapeNode(objId: String, isRailB: Boolean, nodeIndex: Int, newPoint: PointMm) {
+        if (!guardEditUnlocked()) return
         updateActiveDoc(recordUndo = false) { doc ->
             doc.copy(
                 objects = doc.objects.map { obj ->
@@ -780,6 +842,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateSelectedStitchParams(transform: (StitchParams) -> StitchParams) {
+        if (!guardEditUnlocked()) return
         val ids = _uiState.value.selectedObjectIds
         if (ids.isEmpty()) return
         updateActiveDoc { doc ->
@@ -795,6 +858,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateSelectedExactSize(targetW: Float, targetH: Float, targetCx: Float, targetCy: Float) {
+        if (!guardEditUnlocked()) return
         val obj = _uiState.value.selectedObject ?: return
         if (obj.locked) return
         val b = StitchEngine.boundsOfObject(obj)
@@ -845,6 +909,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun duplicateSelected() {
+        if (!guardEditUnlocked()) return
         val ids = _uiState.value.selectedObjectIds
         if (ids.isEmpty()) return
         val dupes = _uiState.value.activeDoc.objects.filter { it.id in ids }.map { obj ->
@@ -876,6 +941,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun pasteClipboard() {
+        if (!guardEditUnlocked()) return
         val clip = _uiState.value.clipboard
         if (clip.isEmpty()) return
         val pasted = clip.map { obj ->
@@ -893,6 +959,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteSelected() {
+        if (!guardEditUnlocked()) return
         val ids = _uiState.value.selectedObjectIds
         if (ids.isEmpty()) return
         updateActiveDoc { doc ->
@@ -917,6 +984,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectOrIsolatePartInRect(p1: PointMm, p2: PointMm) {
+        if (!guardEditUnlocked()) return
         val doc = _uiState.value.activeDoc
         val ar = _uiState.value.arabicUi
         val rect = RectMm(
@@ -1027,6 +1095,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun breakApartIntoParts() {
+        if (!guardEditUnlocked()) return
         val doc = _uiState.value.activeDoc
         val ar = _uiState.value.arabicUi
         val targetIds = _uiState.value.selectedObjectIds
@@ -1256,6 +1325,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         wholeDesign: Boolean,
         targetColorIndex: Int? = null
     ) {
+        if (!guardEditUnlocked()) return
         val stateSnapshot = _uiState.value
         val doc = stateSnapshot.activeDoc
         val targetIds = when {
@@ -1303,6 +1373,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         wholeDesign: Boolean,
         centerAtOrigin: Boolean = true
     ) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val doc = snapshot.activeDoc
         val prevStitches = doc.totalStitches
@@ -1345,6 +1416,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         targetColorIndex: Int,
         insertTrimBetweenParts: Boolean = true
     ) {
+        if (!guardEditUnlocked()) return
         val doc = _uiState.value.activeDoc
         val ar = _uiState.value.arabicUi
         updateActiveDoc {
@@ -1371,22 +1443,37 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun splitColorIntoSeparateColors(colorIndex: Int) {
-        val ar = _uiState.value.arabicUi
-        val beforeStops = _uiState.value.activeDoc.colorStops
-        updateActiveDoc { StitchEngine.splitColorInDoc(it, colorIndex, ar) }
-        val afterStops = _uiState.value.activeDoc.colorStops
+        if (!guardEditUnlocked()) return
+        if (splitColorJob?.isActive == true) return
+        val snapshot = _uiState.value
+        val ar = snapshot.arabicUi
+        val docSnapshot = snapshot.activeDoc
+        val beforeStops = docSnapshot.colorStops
         _uiState.update {
-            it.copy(
-                statusMessage = if (afterStops > beforeStops) {
-                    if (ar) "تم فصل اللون إلى ألوان مستقلة ($afterStops لون)" else "Split into $afterStops distinct colors"
-                } else {
-                    if (ar) "اسحب مربعاً بأداة «تحديد جزء» لفصل قطعة معينة ثم غيّر لونها" else "Use Select Part to isolate a piece first, then change its color"
-                }
-            )
+            it.copy(statusMessage = if (ar) "جاري فصل اللون وتنظيم الأجزاء..." else "Splitting color motifs...")
+        }
+        splitColorJob = viewModelScope.launch {
+            val splitDoc = withContext(Dispatchers.Default) {
+                StitchEngine.splitColorInDoc(docSnapshot, colorIndex, ar)
+            }
+            val afterStops = splitDoc.colorStops
+            if (afterStops > beforeStops || splitDoc.objects.size != docSnapshot.objects.size) {
+                updateActiveDoc { splitDoc }
+            }
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (afterStops > beforeStops) {
+                        if (ar) "تم فصل اللون إلى ألوان مستقلة ($afterStops لون)" else "Split into $afterStops distinct colors"
+                    } else {
+                        if (ar) "اسحب مربعاً بأداة «تحديد جزء» لفصل قطعة معينة ثم غيّر لونها" else "Use Select Part to isolate a piece first, then change its color"
+                    }
+                )
+            }
         }
     }
 
     fun deleteColor(colorIndex: Int) {
+        if (!guardEditUnlocked()) return
         val doc = _uiState.value.activeDoc
         val ar = _uiState.value.arabicUi
         val deletedStitches = doc.objects.filter { it.colorIndex == colorIndex && !it.locked }.sumOf { it.stitchCount }
@@ -1401,6 +1488,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun changeColorGroup(oldColorIndex: Int, newColorIndex: Int) {
+        if (!guardEditUnlocked()) return
         if (oldColorIndex == newColorIndex) return
         val ar = _uiState.value.arabicUi
         updateActiveDoc { doc ->
@@ -1513,6 +1601,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun splitDesignPreservingStartEnd(verticalSplit: Boolean, splitSelectedOnly: Boolean = false) {
+        if (!guardEditUnlocked()) return
         val stateSnapshot = _uiState.value
         val doc = stateSnapshot.activeDoc
         val ar = stateSnapshot.arabicUi
@@ -1672,6 +1761,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setMachineStartAtCanvasPoint(pointMm: PointMm) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value.activeDoc
         val ar = _uiState.value.arabicUi
         if (snapshot.objects.isEmpty()) {
@@ -1715,6 +1805,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         removePhantomTrims: Boolean,
         minJumpTrimMm: Float
     ) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign) emptySet() else snapshot.selectedObjectIds
@@ -1756,6 +1847,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         direction: LeadInJumpDirection = LeadInJumpDirection.FROM_TOP,
         fromHoopCenter: Boolean = false
     ) {
+        if (!guardEditUnlocked()) return
         val ar = _uiState.value.arabicUi
         updateActiveDoc { doc ->
             StitchEngine.applyLeadInJump(
@@ -1806,6 +1898,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         level: StitchEngine.SpeedOptimizeLevel,
         keepColorsSeparate: Boolean
     ) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign) emptySet() else snapshot.selectedObjectIds
@@ -1850,6 +1943,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun handleCanvasTrimTap(pointMm: PointMm, addMode: Boolean) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         if (snapshot.activeDoc.objects.isEmpty()) {
@@ -1898,6 +1992,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addTrimManual(wholeDesign: Boolean, includeColorChanges: Boolean = true) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign) emptySet() else snapshot.selectedObjectIds
@@ -1924,6 +2019,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun removeTrimsManual(wholeDesign: Boolean, disableColorChangeTrims: Boolean = false) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign) emptySet() else snapshot.selectedObjectIds
@@ -1953,6 +2049,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         addJumpThresholdMm: Float?,
         removeShortThresholdMm: Float?
     ) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         viewModelScope.launch(Dispatchers.Default) {
@@ -2297,6 +2394,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyClosestJoin(wholeDesign: Boolean, keepColorGrouping: Boolean = true) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
@@ -2316,6 +2414,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun removeOverlaps(wholeDesign: Boolean, overlapMarginMm: Float = 0.65f) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val doc = snapshot.activeDoc
         val ar = snapshot.arabicUi
@@ -2346,6 +2445,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyTieInOut(wholeDesign: Boolean, enable: Boolean) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
@@ -2364,6 +2464,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyPullCompensation(wholeDesign: Boolean, pullCompMm: Float = 0.35f) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val doc = snapshot.activeDoc
         val ar = snapshot.arabicUi
@@ -2386,6 +2487,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyAutoUnderlay(wholeDesign: Boolean, enable: Boolean = true) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val doc = snapshot.activeDoc
         val ar = snapshot.arabicUi
@@ -2408,6 +2510,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun autoFitDesignToHoop() {
+        if (!guardEditUnlocked()) return
         val ar = _uiState.value.arabicUi
         updateActiveDoc { doc -> StitchEngine.autoFitToHoop(doc) }
         val updated = _uiState.value.activeDoc
@@ -2426,6 +2529,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun connectPathsWithoutTrim(wholeDesign: Boolean, connectDifferentColors: Boolean = false) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
@@ -2449,6 +2553,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun restorePathsWithTrim(wholeDesign: Boolean) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
@@ -2475,6 +2580,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         offsetMm: Float = 1.8f,
         borderWidthMm: Float = 2.8f
     ) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
@@ -2505,6 +2611,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         preset: QuickStitchPreset,
         addChainBorderOnMoss: Boolean = true
     ) {
+        if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
         val doc = snapshot.activeDoc
         val ar = snapshot.arabicUi
@@ -2676,6 +2783,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun isolateInnerSelectionAsPart() {
+        if (!guardEditUnlocked()) return
         val state = _uiState.value
         val inner = state.activeInnerSelection ?: return
         val doc = state.activeDoc
@@ -2730,6 +2838,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteInnerSelectedStitches() {
+        if (!guardEditUnlocked()) return
         val state = _uiState.value
         val inner = state.activeInnerSelection ?: return
         val doc = state.activeDoc
@@ -2780,6 +2889,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun convertInnerContourToBorder(asSatinBorder: Boolean = false) {
+        if (!guardEditUnlocked()) return
         val state = _uiState.value
         val inner = state.activeInnerSelection ?: return
         val loops = inner.innerContoursMm.ifEmpty { listOf(inner.innerPathMm) }

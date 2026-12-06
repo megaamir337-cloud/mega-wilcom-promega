@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.HighlightAlt
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.OpenWith
@@ -152,7 +153,8 @@ fun WilcomMenuBar(
     onToggleColorObjectList: () -> Unit,
     onToggleProperties: () -> Unit,
     onToggleThemeMode: () -> Unit,
-    onToggleArabic: () -> Unit
+    onToggleArabic: () -> Unit,
+    onToggleEditLock: () -> Unit = {}
 ) {
     val ar = state.arabicUi
     Row(
@@ -196,6 +198,11 @@ fun WilcomMenuBar(
             DropdownMenuItem(text = { Text(if (ar) "نسخ" else "Copy") }, onClick = { closeAndRun(onCopy) })
             DropdownMenuItem(text = { Text(if (ar) "لصق" else "Paste") }, onClick = { closeAndRun(onPaste) })
             DropdownMenuItem(text = { Text(if (ar) "تكرار" else "Duplicate") }, onClick = { closeAndRun(onDuplicate) })
+            DropdownMenuItem(
+                text = { Text("${if (state.editLocked) "✓ " else ""}${if (ar) "🔒 قفل التعديل (تحريك وزوم بأمان)" else "🔒 Lock Edit (Pan & Zoom Only)"}") },
+                onClick = { closeAndRun(onToggleEditLock) }
+            )
+            HorizontalDivider()
             DropdownMenuItem(text = { Text(if (ar) "تحديد الكل" else "Select All") }, onClick = { closeAndRun(onSelectAll) })
             DropdownMenuItem(text = { Text(if (ar) "تحديد الهيكل ← داخلي تلقائي" else "Structure Select -> Auto Inner") }, onClick = { closeAndRun(onSelectStructureTool) })
             DropdownMenuItem(text = { Text(if (ar) "تحديد داخلي تلقائي لكامل التصميم" else "Auto Inner Select Full Design") }, onClick = { closeAndRun(onSelectWholeStructureAutoInner) })
@@ -497,7 +504,8 @@ fun StandardAndViewToolbar(
     onShowSpeedOptimizeDialog: () -> Unit,
     onShowTrimManagerDialog: () -> Unit,
     onShowWilcomProToolsDialog: () -> Unit,
-    onStartEndAtLastStitch: () -> Unit
+    onStartEndAtLastStitch: () -> Unit,
+    onToggleEditLock: () -> Unit = {}
 ) {
     val ar = state.arabicUi
     Row(
@@ -517,8 +525,14 @@ fun StandardAndViewToolbar(
         ToolbarDivider()
         ToolbarIconBtn(Icons.AutoMirrored.Filled.Undo, if (ar) "تراجع" else "Undo", onUndo, enabled = state.canUndo)
         ToolbarIconBtn(Icons.AutoMirrored.Filled.Redo, if (ar) "إعادة" else "Redo", onRedo, enabled = state.canRedo)
-        ToolbarIconBtn(Icons.Default.ContentCopy, if (ar) "تكرار" else "Duplicate", onDuplicate, enabled = state.selectedObjectIds.isNotEmpty())
-        ToolbarIconBtn(Icons.Default.Delete, if (ar) "حذف" else "Delete", onDelete, enabled = state.selectedObjectIds.isNotEmpty())
+        ToolbarIconBtn(Icons.Default.ContentCopy, if (ar) "تكرار" else "Duplicate", onDuplicate, enabled = !state.editLocked && state.selectedObjectIds.isNotEmpty())
+        ToolbarIconBtn(Icons.Default.Delete, if (ar) "حذف" else "Delete", onDelete, enabled = !state.editLocked && state.selectedObjectIds.isNotEmpty())
+        ToolbarChipBtn(
+            label = if (ar) (if (state.editLocked) "🔒 مقفول (فك)" else "🔓 قفل التعديل") else (if (state.editLocked) "🔒 Locked" else "🔓 Lock Edit"),
+            active = state.editLocked,
+            tag = "toolbar_edit_lock",
+            onClick = onToggleEditLock
+        )
         ToolbarDivider()
         ToolbarChipBtn(
             label = if (ar) "عرض ثلاثي 3D" else "TrueView",

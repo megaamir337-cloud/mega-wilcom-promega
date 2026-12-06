@@ -334,7 +334,8 @@ fun WilcomStudioScreen(
                 onToggleThemeMode = {
                     viewModel.updateView { it.copy(darkStudioChrome = !it.darkStudioChrome) }
                 },
-                onToggleArabic = { viewModel.toggleArabicUi() }
+                onToggleArabic = { viewModel.toggleArabicUi() },
+                onToggleEditLock = { viewModel.toggleEditLock() }
             )
 
             // 2. Document Tabs Strip
@@ -385,7 +386,8 @@ fun WilcomStudioScreen(
                 onShowSpeedOptimizeDialog = { showSpeedOptimizeDialog = true },
                 onShowTrimManagerDialog = { showTrimManagerDialog = true },
                 onShowWilcomProToolsDialog = { showWilcomProToolsDialog = true },
-                onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() }
+                onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() },
+                onToggleEditLock = { viewModel.toggleEditLock() }
             )
             HorizontalDivider()
 
@@ -457,7 +459,8 @@ fun WilcomStudioScreen(
                             onToggleKeepLastStitch = { viewModel.toggleKeepStartEndAtLastStitch() },
                             onPickCustomStartPoint = { pt -> viewModel.setMachineStartAtCanvasPoint(pt) },
                             onTrimCanvasTap = { pt, addMode -> viewModel.handleCanvasTrimTap(pt, addMode) },
-                            onDeselectAll = { viewModel.deselectAll() }
+                            onDeselectAll = { viewModel.deselectAll() },
+                            onToggleEditLock = { viewModel.toggleEditLock() }
                         )
 
                         // On compact portrait screens, dockers slide over right edge

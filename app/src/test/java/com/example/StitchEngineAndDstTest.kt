@@ -1279,6 +1279,180 @@ class StitchEngineAndDstTest {
         assertEquals(StitchType.CHENILLE_MOSS, convertedSatin.params.stitchType)
         assertTrue(convertedSatin.stitchCount > 20)
     }
+
+    @Test
+    fun multiObjectMirrorAndRotatePreserveRegistrationAroundSharedPivot() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+
+        // Select multiple objects across the default crest design via outer structure box
+        vm.selectStructureInRect(PointMm(-100f, -100f), PointMm(100f, 100f))
+        val selectedIds = vm.uiState.value.selectedObjectIds
+        assertTrue("Expected multi-object selection", selectedIds.size >= 2)
+
+        val beforeObjs = vm.uiState.value.activeDoc.objects.filter { it.id in selectedIds }
+        val beforeBounds = StitchEngine.boundsOfObjects(beforeObjs)
+        val a0 = beforeObjs[0]
+        val b0 = beforeObjs[1]
+        val ba0 = StitchEngine.boundsOfObject(a0)
+        val bb0 = StitchEngine.boundsOfObject(b0)
+        val origRelDx = bb0.centerX - ba0.centerX
+        val origRelDy = bb0.centerY - ba0.centerY
+
+        // 1. Horizontal mirror preserves inverted relative X offset and identical relative Y offset (zero scramble)
+        vm.mirrorSelected(horizontal = true)
+        val afterH = vm.uiState.value.activeDoc.objects.filter { it.id in selectedIds }
+        val baH = StitchEngine.boundsOfObject(afterH.first { it.id == a0.id })
+        val bbH = StitchEngine.boundsOfObject(afterH.first { it.id == b0.id })
+        assertEquals(-origRelDx, bbH.centerX - baH.centerX, 0.35f)
+        assertEquals(origRelDy, bbH.centerY - baH.centerY, 0.35f)
+        val afterHBounds = StitchEngine.boundsOfObjects(afterH)
+        assertEquals(beforeBounds.centerX, afterHBounds.centerX, 0.35f)
+        assertEquals(beforeBounds.centerY, afterHBounds.centerY, 0.35f)
+
+        // 2. Vertical mirror restores/flips Y registration cleanly across both objects
+        vm.mirrorSelected(horizontal = false)
+        val afterHV = vm.uiState.value.activeDoc.objects.filter { it.id in selectedIds }
+        val baHV = StitchEngine.boundsOfObject(afterHV.first { it.id == a0.id })
+        val bbHV = StitchEngine.boundsOfObject(afterHV.first { it.id == b0.id })
+        assertEquals(-origRelDx, bbHV.centerX - baHV.centerX, 0.35f)
+        assertEquals(-origRelDy, bbHV.centerY - baHV.centerY, 0.35f)
+
+        // 3. Double H+V mirror again restores original relative geometry & bounds
+        vm.mirrorSelected(horizontal = true)
+        vm.mirrorSelected(horizontal = false)
+        val restoredObjs = vm.uiState.value.activeDoc.objects.filter { it.id in selectedIds }
+        val baR = StitchEngine.boundsOfObject(restoredObjs.first { it.id == a0.id })
+        val bbR = StitchEngine.boundsOfObject(restoredObjs.first { it.id == b0.id })
+        assertEquals(origRelDx, bbR.centerX - baR.centerX, 0.4f)
+        assertEquals(origRelDy, bbR.centerY - baR.centerY, 0.4f)
+
+        // 4. Rotate 90 deg rotates relative offset (dx, dy) -> (-dy, dx) around shared pivot
+        val distBeforeRot = kotlin.math.hypot(origRelDx, origRelDy)
+        vm.rotateSelected(deltaDeg = 90f)
+        val afterRot = vm.uiState.value.activeDoc.objects.filter { it.id in selectedIds }
+        val baRot = StitchEngine.boundsOfObject(afterRot.first { it.id == a0.id })
+        val bbRot = StitchEngine.boundsOfObject(afterRot.first { it.id == b0.id })
+        val distAfterRot = kotlin.math.hypot(bbRot.centerX - baRot.centerX, bbRot.centerY - baRot.centerY)
+        assertEquals(distBeforeRot, distAfterRot, 0.5f)
+        assertEquals(-origRelDy, bbRot.centerX - baRot.centerX, 0.5f)
+        assertEquals(origRelDx, bbRot.centerY - baRot.centerY, 0.5f)
+    }
+
+    @Test
+    fun splitColorClustersDenseFragmentedMotifsQuicklyAndCapsColors() {
+        // Construct a single color RawStitchBlock containing 4 distinct motifs, each broken into
+        // 15 tiny jump/trim micro-fragments (60 fragments total!) to verify clustering prevents
+        // palette explosion / ANR / crash.
+        val motifCenters = listOf(
+            PointMm(-120f, -120f),
+            PointMm(120f, -120f),
+            PointMm(-120f, 120f),
+            PointMm(120f, 120f)
+        )
+        val allStitches = ArrayList<StitchPoint>(2400)
+        for ((mIdx, c) in motifCenters.withIndex()) {
+            for (frag in 0 until 15) {
+                val baseX = c.x + (frag % 5) * 4.5f - 9f
+                val baseY = c.y + (frag / 5) * 4.5f - 4.5f
+                if (allStitches.isNotEmpty()) {
+                    // Add jump / trim separator between fragments and motifs
+                    allStitches.add(
+                        StitchPoint(
+                            x = baseX,
+                            y = baseY,
+                            kind = if (frag == 0 && mIdx > 0) StitchKind.TRIM else StitchKind.JUMP,
+                            colorIndex = 0
+                        )
+                    )
+                }
+                for (step in 0 until 18) {
+                    allStitches.add(
+                        StitchPoint(
+                            x = baseX + (step % 3) * 1.1f,
+                            y = baseY + (step / 3) * 0.6f,
+                            kind = StitchKind.NORMAL,
+                            colorIndex = 0
+                        )
+                    )
+                }
+            }
+        }
+        val rawObj = EmbroideryObject(
+            id = "dense_fragmented",
+            name = "Dense DST Block",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(allStitches.map { PointMm(it.x, it.y) }),
+            params = StitchParams(),
+            cachedStitches = allStitches
+        )
+        val baseDoc = SampleDesigns.createBlankDesign(1).copy(objects = listOf(rawObj))
+        val origNormalCount = allStitches.count { it.kind == StitchKind.NORMAL }
+
+        val t0 = System.nanoTime()
+        val splitDoc = StitchEngine.splitColorInDoc(baseDoc, colorIndex = 0, arabicUi = true)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+
+        assertTrue("splitColorInDoc should finish quickly (<1000ms), took ${elapsedMs}ms", elapsedMs < 1000L)
+        assertTrue(
+            "Should split into distinct motif colors <= 16 (got ${splitDoc.objects.size})",
+            splitDoc.objects.size in 4..16
+        )
+        assertTrue(splitDoc.colorStops in 4..16)
+        assertTrue(splitDoc.palette.size <= 32)
+        val afterNormalCount = splitDoc.objects.sumOf { obj ->
+            obj.cachedStitches.count { it.kind == StitchKind.NORMAL }
+        }
+        assertEquals("No normal stitches should be dropped during split", origNormalCount, afterNormalCount)
+    }
+
+    @Test
+    fun editLockBlocksMutationsWhileAllowingClampedZoomAndPan() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+
+        val firstObj = vm.uiState.value.activeDoc.objects.first()
+        vm.selectObject(firstObj.id)
+        val origBounds = StitchEngine.boundsOfObject(firstObj)
+        val origObjCount = vm.uiState.value.activeDoc.objects.size
+        val origStitches = vm.uiState.value.activeDoc.totalStitches
+
+        // Enable Edit Lock
+        vm.toggleEditLock()
+        assertTrue(vm.uiState.value.editLocked)
+
+        // All destructive / editing operations must be blocked safely
+        vm.translateSelected(dx = 25f, dy = -15f, recordUndo = true)
+        vm.rotateSelected(deltaDeg = 45f)
+        vm.mirrorSelected(horizontal = true)
+        vm.scaleSelected(sx = 1.5f, sy = 1.5f, pivot = origBounds.center)
+        vm.deleteSelected()
+
+        val afterLockedEdits = vm.uiState.value.activeDoc
+        assertEquals(origObjCount, afterLockedEdits.objects.size)
+        assertEquals(origStitches, afterLockedEdits.totalStitches)
+        val lockedBounds = StitchEngine.boundsOfObject(afterLockedEdits.objects.first { it.id == firstObj.id })
+        assertEquals(origBounds.centerX, lockedBounds.centerX, 0.01f)
+        assertEquals(origBounds.centerY, lockedBounds.centerY, 0.01f)
+
+        // Navigation (Pan & Zoom) remains active and safely clamped at deep zoom
+        vm.setZoomAndPan(zoom = 999f, panMm = PointMm(40f, -20f))
+        assertEquals(18.0f, vm.uiState.value.zoom, 0.001f)
+        assertEquals(40f, vm.uiState.value.panMm.x, 0.001f)
+        assertEquals(-20f, vm.uiState.value.panMm.y, 0.001f)
+
+        vm.setZoomAndPan(zoom = Float.NaN, panMm = PointMm(Float.POSITIVE_INFINITY, 10f))
+        assertTrue(vm.uiState.value.zoom.isFinite())
+        assertTrue(vm.uiState.value.panMm.x.isFinite())
+        assertTrue(vm.uiState.value.panMm.y.isFinite())
+
+        // Unlocking Edit Lock re-enables translation
+        vm.toggleEditLock()
+        assertTrue(!vm.uiState.value.editLocked)
+        vm.translateSelected(dx = 10f, dy = 5f, recordUndo = true)
+        val movedBounds = StitchEngine.boundsOfObject(vm.uiState.value.activeDoc.objects.first { it.id == firstObj.id })
+        assertEquals(origBounds.centerX + 10f, movedBounds.centerX, 0.05f)
+        assertEquals(origBounds.centerY + 5f, movedBounds.centerY, 0.05f)
+    }
 }
-
-

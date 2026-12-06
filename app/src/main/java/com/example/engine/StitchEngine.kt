@@ -812,6 +812,26 @@ object StitchEngine {
         }
     }
 
+    fun boundsOfObjects(objects: List<EmbroideryObject>): RectMm {
+        if (objects.isEmpty()) return RectMm(0f, 0f, 0f, 0f)
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (obj in objects) {
+            val b = boundsOfObject(obj)
+            if (b.left < minX) minX = b.left
+            if (b.top < minY) minY = b.top
+            if (b.right > maxX) maxX = b.right
+            if (b.bottom > maxY) maxY = b.bottom
+        }
+        return if (minX.isFinite() && minY.isFinite() && maxX.isFinite() && maxY.isFinite()) {
+            RectMm(minX, minY, maxX, maxY)
+        } else {
+            RectMm(0f, 0f, 0f, 0f)
+        }
+    }
+
     fun translateGeometry(geometry: ObjectGeometry, dx: Float, dy: Float): ObjectGeometry {
         return when (geometry) {
             is ObjectGeometry.ClosedShape -> geometry.copy(points = geometry.points.map { PointMm(it.x + dx, it.y + dy) })
@@ -886,7 +906,10 @@ object StitchEngine {
                 railA = geometry.railA.map(::mir),
                 railB = geometry.railB.map(::mir)
             )
-            is ObjectGeometry.LetteringShape -> geometry.copy(center = mir(geometry.center))
+            is ObjectGeometry.LetteringShape -> geometry.copy(
+                center = mir(geometry.center),
+                rotationDeg = ((-geometry.rotationDeg) % 360f + 360f) % 360f
+            )
             is ObjectGeometry.RawStitchBlock -> geometry.copy(stitches = geometry.stitches.map(::mir))
         }
     }
@@ -914,7 +937,15 @@ object StitchEngine {
                 }
             )
         } else {
-            regenerate(obj.copy(geometry = rotGeom, entryPoint = rotEntry, exitPoint = rotExit))
+            val nextAngle = (((obj.params.stitchAngleDeg + deltaDeg) % 180f) + 180f) % 180f
+            regenerate(
+                obj.copy(
+                    geometry = rotGeom,
+                    params = obj.params.copy(stitchAngleDeg = nextAngle),
+                    entryPoint = rotEntry,
+                    exitPoint = rotExit
+                )
+            )
         }
     }
 
@@ -938,7 +969,15 @@ object StitchEngine {
                 }
             )
         } else {
-            regenerate(obj.copy(geometry = mirGeom, entryPoint = mirEntry, exitPoint = mirExit))
+            val mirroredAngle = ((180f - obj.params.stitchAngleDeg) % 180f + 180f) % 180f
+            regenerate(
+                obj.copy(
+                    geometry = mirGeom,
+                    params = obj.params.copy(stitchAngleDeg = mirroredAngle),
+                    entryPoint = mirEntry,
+                    exitPoint = mirExit
+                )
+            )
         }
     }
 
@@ -2126,9 +2165,165 @@ object StitchEngine {
         return syncStartEndAnchors(doc.copy(objects = updatedObjs, isDirty = true))
     }
 
+    private fun clusterObjectMotifsForColorSplit(
+        obj: EmbroideryObject,
+        jumpGapMm: Float = 5.0f,
+        maxClusters: Int = 16,
+        arabicUi: Boolean = true
+    ): List<EmbroideryObject> {
+        val stitches = obj.cachedStitches
+        if (stitches.size < 4) return listOf(obj)
+
+        data class RawRun(
+            val stitches: MutableList<StitchPoint>,
+            val trimBefore: Boolean,
+            var minX: Float,
+            var minY: Float,
+            var maxX: Float,
+            var maxY: Float
+        ) {
+            val width: Float get() = maxX - minX
+            val height: Float get() = maxY - minY
+            val cx: Float get() = (minX + maxX) * 0.5f
+            val cy: Float get() = (minY + maxY) * 0.5f
+        }
+
+        val runs = ArrayList<RawRun>()
+        var currentPts = ArrayList<StitchPoint>(64)
+        var currentTrimBefore = obj.trimBeforeEntry
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var prevNormal: StitchPoint? = null
+
+        fun flushRun(nextTrim: Boolean) {
+            if (currentPts.isNotEmpty()) {
+                runs.add(RawRun(currentPts, currentTrimBefore, minX, minY, maxX, maxY))
+                currentPts = ArrayList(64)
+            }
+            currentTrimBefore = nextTrim
+            minX = Float.POSITIVE_INFINITY
+            minY = Float.POSITIVE_INFINITY
+            maxX = Float.NEGATIVE_INFINITY
+            maxY = Float.NEGATIVE_INFINITY
+            prevNormal = null
+        }
+
+        for (s in stitches) {
+            if (s.kind == StitchKind.JUMP || s.kind == StitchKind.TRIM) {
+                val isTrim = s.kind == StitchKind.TRIM
+                if (currentPts.size >= 2) {
+                    flushRun(isTrim)
+                } else if (isTrim) {
+                    currentTrimBefore = true
+                }
+                continue
+            }
+            val pn = prevNormal
+            if (pn != null && hypot(s.x - pn.x, s.y - pn.y) >= jumpGapMm && currentPts.size >= 2) {
+                flushRun(false)
+            }
+            currentPts.add(s)
+            prevNormal = s
+            if (s.x < minX) minX = s.x
+            if (s.y < minY) minY = s.y
+            if (s.x > maxX) maxX = s.x
+            if (s.y > maxY) maxY = s.y
+        }
+        flushRun(false)
+
+        if (runs.size <= 1) return listOf(obj)
+
+        fun boxGap(a: RawRun, b: RawRun): Float {
+            val dx = max(0f, max(a.minX - b.maxX, b.minX - a.maxX))
+            val dy = max(0f, max(a.minY - b.maxY, b.minY - a.maxY))
+            return hypot(dx, dy) + hypot(a.cx - b.cx, a.cy - b.cy) * 0.08f
+        }
+
+        fun mergeInto(target: RawRun, other: RawRun) {
+            val lastTarget = target.stitches.lastOrNull()
+            val firstOther = other.stitches.firstOrNull()
+            if (lastTarget != null && firstOther != null) {
+                val bridgeKind = if (other.trimBefore) StitchKind.TRIM else StitchKind.JUMP
+                target.stitches.add(firstOther.copy(kind = bridgeKind))
+            }
+            target.stitches.addAll(other.stitches)
+            target.minX = min(target.minX, other.minX)
+            target.minY = min(target.minY, other.minY)
+            target.maxX = max(target.maxX, other.maxX)
+            target.maxY = max(target.maxY, other.maxY)
+        }
+
+        // 1. Merge tiny fragments (< 14 stitches or < 3.0mm span) into their nearest major cluster
+        val majors = ArrayList<RawRun>(runs.size)
+        val tinies = ArrayList<RawRun>()
+        for (r in runs) {
+            if (r.stitches.size >= 14 || max(r.width, r.height) >= 3.0f) {
+                majors.add(r)
+            } else {
+                tinies.add(r)
+            }
+        }
+        val clusters: MutableList<RawRun> = if (majors.isNotEmpty()) {
+            for (tiny in tinies) {
+                val nearest = majors.minByOrNull { boxGap(it, tiny) }
+                if (nearest != null) mergeInto(nearest, tiny)
+            }
+            majors
+        } else {
+            runs
+        }
+
+        if (clusters.size <= 1) return listOf(obj)
+
+        // 2. Cap cluster count cleanly by merging closest spatial pairs so large DST files never explode
+        while (clusters.size > maxClusters) {
+            var bestI = 0
+            var bestJ = 1
+            var bestScore = Float.POSITIVE_INFINITY
+            for (i in 0 until clusters.size - 1) {
+                for (j in i + 1 until clusters.size) {
+                    val gap = boxGap(clusters[i], clusters[j])
+                    if (gap < bestScore) {
+                        bestScore = gap
+                        bestI = i
+                        bestJ = j
+                    }
+                }
+            }
+            val removed = clusters.removeAt(bestJ)
+            mergeInto(clusters[bestI], removed)
+        }
+
+        if (clusters.size <= 1) return listOf(obj)
+
+        val labelPrefix = if (arabicUi) "جزء" else "Part"
+        val baseTime = System.nanoTime()
+        return clusters.mapIndexed { idx, cluster ->
+            val normalPts = cluster.stitches
+                .filter { it.kind == StitchKind.NORMAL }
+                .map { PointMm(it.x, it.y) }
+            val safeStitches = cluster.stitches.toList()
+            EmbroideryObject(
+                id = "${obj.id}_csplit_${idx + 1}_$baseTime",
+                name = "${obj.name} ($labelPrefix ${idx + 1})",
+                toolLabel = obj.toolLabel,
+                colorIndex = obj.colorIndex,
+                geometry = ObjectGeometry.RawStitchBlock(normalPts),
+                params = obj.params.copy(stitchType = StitchType.RUN, minDeadStitchMm = 0f),
+                visible = obj.visible,
+                locked = obj.locked,
+                trimBeforeEntry = cluster.trimBefore,
+                cachedStitches = safeStitches
+            )
+        }
+    }
+
     /**
      * Splits objects matching [colorIndex] into distinct, high-contrast color stops.
-     * If a single object has jump-separated motifs, breaks it apart first so each motif gets its own color.
+     * Groups jump-separated sub-runs into cohesive spatial motifs capped safely so large DST files
+     * split smoothly without freezing or exploding into hundreds of fragments.
      */
     fun splitColorInDoc(
         doc: com.example.model.DesignDocument,
@@ -2138,19 +2333,25 @@ object StitchEngine {
         val matching = doc.objects.filter { it.colorIndex == colorIndex && !it.locked }
         if (matching.isEmpty()) return doc
 
-        val expanded = mutableListOf<EmbroideryObject>()
+        val expanded = ArrayList<EmbroideryObject>(doc.objects.size + 16)
         for (obj in doc.objects) {
             if (obj.colorIndex == colorIndex && !obj.locked) {
-                val parts = splitObjectIntoJumpParts(obj, jumpGapMm = 4.5f, arabicUi = arabicUi)
+                val parts = clusterObjectMotifsForColorSplit(
+                    obj = obj,
+                    jumpGapMm = 5.0f,
+                    maxClusters = 16,
+                    arabicUi = arabicUi
+                )
                 expanded.addAll(parts)
             } else {
                 expanded.add(obj)
             }
         }
 
-        val usedIndices = doc.objects.map { it.colorIndex }.toMutableSet()
+        val usedIndices = doc.objects.map { it.colorIndex }.toHashSet()
         var nextCandidateOffset = 0
-        var palette = doc.palette.ifEmpty { ThreadCatalog.defaultPalette }
+        val palette = (doc.palette.ifEmpty { ThreadCatalog.defaultPalette }).toMutableList()
+        var maxPaletteIdx = palette.maxOfOrNull { it.index } ?: -1
 
         fun nextDistinctColorIndex(keepFirst: Boolean): Int {
             if (keepFirst) return colorIndex
@@ -2160,12 +2361,12 @@ object StitchEngine {
                 usedIndices.add(unusedExisting.index)
                 return unusedExisting.index
             }
-            val nextIdx = (palette.maxOfOrNull { it.index } ?: -1) + 1
+            maxPaletteIdx++
             val chartColor = ThreadCatalog.extendedChart[nextCandidateOffset % ThreadCatalog.extendedChart.size]
             nextCandidateOffset++
-            palette = palette + chartColor.copy(index = nextIdx)
-            usedIndices.add(nextIdx)
-            return nextIdx
+            palette.add(chartColor.copy(index = maxPaletteIdx))
+            usedIndices.add(maxPaletteIdx)
+            return maxPaletteIdx
         }
 
         var firstSeen = true
