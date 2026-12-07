@@ -1735,4 +1735,163 @@ class StitchEngineAndDstTest {
         assertEquals(largeStitches.size, vm.uiState.value.activeDoc.objects.first().cachedStitches.size)
         assertEquals(initialNormalCount, vm.uiState.value.activeDoc.totalStitches)
     }
+
+    @Test
+    fun applyTopChenilleChainContourStartStartsAtTopWith3mmChainIndependentColorAndZeroTrims() {
+        val objA = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "design_a",
+                name = "Leaf A",
+                toolLabel = "Tatami",
+                colorIndex = 1,
+                geometry = ObjectGeometry.ClosedShape(
+                    listOf(PointMm(-10f, -5f), PointMm(10f, -5f), PointMm(10f, 15f), PointMm(-10f, 15f))
+                ),
+                params = StitchParams(stitchType = StitchType.TATAMI),
+                trimBeforeEntry = true
+            )
+        )
+        val rawWithTrim = EmbroideryObject(
+            id = "design_b",
+            name = "Part B",
+            toolLabel = "DST",
+            colorIndex = 2,
+            geometry = ObjectGeometry.RawStitchBlock(
+                listOf(PointMm(12f, 0f), PointMm(16f, 0f), PointMm(16f, 6f), PointMm(12f, 6f))
+            ),
+            params = StitchParams(stitchType = StitchType.RUN),
+            trimBeforeEntry = true,
+            cachedStitches = listOf(
+                StitchPoint(12f, 0f, StitchKind.NORMAL, 2),
+                StitchPoint(16f, 0f, StitchKind.NORMAL, 2),
+                StitchPoint(16f, 0f, StitchKind.TRIM, 2),
+                StitchPoint(16f, 6f, StitchKind.NORMAL, 2),
+                StitchPoint(12f, 6f, StitchKind.NORMAL, 2)
+            )
+        )
+        val doc = SampleDesigns.createBlankDesign(1).copy(
+            objects = listOf(objA, rawWithTrim),
+            trimOnColorChange = true
+        )
+
+        // Contour passed starting at bottom-left, top vertex is (0f, -24f)
+        val contourStartAtBottom = listOf(
+            PointMm(-20f, 24f),
+            PointMm(20f, 24f),
+            PointMm(22f, 0f),
+            PointMm(0f, -24f),
+            PointMm(-22f, 0f)
+        )
+
+        val result = StitchEngine.applyTopChenilleChainContourStart(
+            doc = doc,
+            contourLoops = listOf(contourStartAtBottom),
+            chainStepMm = 3.0f,
+            connectWithoutTrim = true,
+            stripExcessTrimsInDesign = true,
+            arabicUi = true
+        )!!
+
+        val chainObj = result.doc.objects.first()
+        assertEquals("chenille_chain_contour_start", chainObj.groupId)
+        assertEquals(StitchType.CHENILLE_CHAIN, chainObj.params.stitchType)
+        assertEquals(3.0f, chainObj.params.stitchLengthMm, 0.01f)
+        assertTrue(!chainObj.trimBeforeEntry)
+
+        // Independent starting color different from both main design colors (1 and 2)
+        assertTrue(chainObj.colorIndex != 1 && chainObj.colorIndex != 2)
+
+        // Starts automatically at top-most point (y == -24f) with zero JUMP or TRIM stitches in chain
+        assertEquals(-24f, result.topStartPoint.y, 0.1f)
+        assertEquals(0f, result.topStartPoint.x, 0.1f)
+        assertEquals(0, chainObj.cachedStitches.count { it.kind == StitchKind.JUMP || it.kind == StitchKind.TRIM })
+        assertEquals(-24f, chainObj.cachedStitches.first().y, 0.1f)
+
+        // Entire machine stitch stream has ZERO TRIMs and starts cleanly at top with NORMAL stitch
+        val machine = result.doc.buildMachineStitches()
+        assertEquals(0, machine.count { it.kind == StitchKind.TRIM })
+        assertEquals(StitchKind.NORMAL, machine.first().kind)
+        assertEquals(-24f, machine.first().y, 0.1f)
+        assertEquals(chainObj.colorIndex, machine.first().colorIndex)
+        assertTrue("All main design stitches remain present", result.doc.objects.any { it.id == "design_a" })
+
+        // Verify optional trim on color switch works while still stripping internal trims
+        val withColorTrim = StitchEngine.applyTopChenilleChainContourStart(
+            doc = doc,
+            contourLoops = listOf(contourStartAtBottom),
+            chainStepMm = 3.0f,
+            connectWithoutTrim = false,
+            stripExcessTrimsInDesign = true
+        )!!
+        assertEquals(0, withColorTrim.doc.objects.sumOf { o -> o.cachedStitches.count { it.kind == StitchKind.TRIM } })
+        assertEquals(2, withColorTrim.doc.buildMachineStitches().count { it.kind == StitchKind.TRIM })
+    }
+
+    @Test
+    fun removeAllExcessTrimsAndConnectEliminatesAllTrimsAndViewModelContourStartWorks() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+        vm.newBlankDesignTab()
+
+        val o1 = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "o1",
+                name = "Shape 1",
+                toolLabel = "Tatami",
+                colorIndex = 0,
+                geometry = ObjectGeometry.ClosedShape(
+                    listOf(PointMm(-15f, -15f), PointMm(15f, -15f), PointMm(15f, 15f), PointMm(-15f, 15f))
+                ),
+                params = StitchParams(stitchType = StitchType.TATAMI),
+                trimBeforeEntry = true
+            )
+        )
+        val o2 = EmbroideryObject(
+            id = "o2",
+            name = "Shape 2",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(
+                listOf(PointMm(20f, 0f), PointMm(25f, 0f), PointMm(25f, 5f))
+            ),
+            params = StitchParams(stitchType = StitchType.RUN),
+            trimBeforeEntry = true,
+            cachedStitches = listOf(
+                StitchPoint(20f, 0f, StitchKind.NORMAL, 0),
+                StitchPoint(23f, 0f, StitchKind.TRIM, 0),
+                StitchPoint(25f, 0f, StitchKind.NORMAL, 0),
+                StitchPoint(25f, 5f, StitchKind.NORMAL, 0)
+            )
+        )
+        val dirtyDoc = SampleDesigns.createBlankDesign(1).copy(
+            objects = listOf(o1, o2),
+            trimOnColorChange = true
+        )
+        vm.loadDocumentForTest(dirtyDoc)
+
+        // Manual contour draft starting from bottom-right -> rotated automatically to top (0, -25)
+        vm.startNewManualContour()
+        vm.addManualContourPoint(PointMm(25f, 25f))
+        vm.addManualContourPoint(PointMm(-25f, 25f))
+        vm.addManualContourPoint(PointMm(0f, -25f))
+        vm.applyTopChenilleChainContourStart()
+
+        val afterChainDoc = vm.uiState.value.activeDoc
+        val firstObj = afterChainDoc.objects.first()
+        assertEquals("chenille_chain_contour_start", firstObj.groupId)
+        assertEquals(StitchType.CHENILLE_CHAIN, firstObj.params.stitchType)
+        assertEquals(-25f, firstObj.cachedStitches.first().y, 0.1f)
+        assertEquals(0, afterChainDoc.buildMachineStitches().count { it.kind == StitchKind.TRIM })
+        assertTrue(firstObj.colorIndex != 0)
+
+        // Undo restores original dirty document cleanly
+        vm.undo()
+        assertEquals(2, vm.uiState.value.activeDoc.objects.size)
+
+        // Standalone excess trim cleanup strips all internal trims + trimOnColorChange & bridges same-color gap
+        vm.removeAllExcessTrimsAndConnect()
+        val cleaned = vm.uiState.value.activeDoc
+        assertEquals(0, cleaned.buildMachineStitches().count { it.kind == StitchKind.TRIM })
+        assertTrue(cleaned.objects.any { it.groupId == "auto_connect_bridge" })
+    }
 }

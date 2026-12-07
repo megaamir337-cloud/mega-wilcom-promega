@@ -322,6 +322,8 @@ fun WilcomStudioScreen(
                 onShowLeadInJumpDialog = { showLeadInJumpDialog = true },
                 onShowSpeedOptimizeDialog = { showSpeedOptimizeDialog = true },
                 onShowTrimManagerDialog = { showTrimManagerDialog = true },
+                onApplyTopChenilleChainContourStart = { viewModel.applyTopChenilleChainContourStart() },
+                onRemoveAllExcessTrimsAndConnect = { viewModel.removeAllExcessTrimsAndConnect() },
                 onShowWilcomProToolsDialog = { showWilcomProToolsDialog = true },
                 onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() },
                 onShowStartEndDialog = { showStartEndDialog = true },
@@ -393,6 +395,8 @@ fun WilcomStudioScreen(
                 onShowLeadInJumpDialog = { showLeadInJumpDialog = true },
                 onShowSpeedOptimizeDialog = { showSpeedOptimizeDialog = true },
                 onShowTrimManagerDialog = { showTrimManagerDialog = true },
+                onApplyTopChenilleChainContourStart = { viewModel.applyTopChenilleChainContourStart() },
+                onRemoveAllExcessTrimsAndConnect = { viewModel.removeAllExcessTrimsAndConnect() },
                 onShowWilcomProToolsDialog = { showWilcomProToolsDialog = true },
                 onStartEndAtLastStitch = { viewModel.setStartEndAtLastStitch() },
                 onToggleEditLock = { viewModel.toggleEditLock() }
@@ -474,7 +478,10 @@ fun WilcomStudioScreen(
                             onClearManualContourDraft = { viewModel.clearManualContourDraft() },
                             onFinishManualContour = { pts, smooth -> viewModel.finishManualContourSelection(pts, smooth) },
                             onConvertContourToFill = { viewModel.convertManualContourToTatamiFill() },
-                            onStartNewManualContour = { viewModel.startNewManualContour() }
+                            onStartNewManualContour = { viewModel.startNewManualContour() },
+                            onApplyTopChenilleChainContourStart = { viewModel.applyTopChenilleChainContourStart() },
+                            onToggleContourConnectWithoutTrim = { viewModel.toggleContourConnectWithoutTrim() },
+                            onRemoveAllExcessTrimsAndConnect = { viewModel.removeAllExcessTrimsAndConnect() }
                         )
 
                         // On compact portrait screens, dockers slide over right edge

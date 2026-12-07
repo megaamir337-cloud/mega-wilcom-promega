@@ -309,6 +309,9 @@ fun EmbroideryCanvasViewport(
     onFinishManualContour: (List<PointMm>?, Boolean) -> Unit = { _, _ -> },
     onConvertContourToFill: () -> Unit = {},
     onStartNewManualContour: () -> Unit = {},
+    onApplyTopChenilleChainContourStart: () -> Unit = {},
+    onToggleContourConnectWithoutTrim: () -> Unit = {},
+    onRemoveAllExcessTrimsAndConnect: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val doc = state.activeDoc
@@ -1643,7 +1646,7 @@ fun EmbroideryCanvasViewport(
                                 enabled = ptsCount >= 3,
                                 colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
                                 modifier = Modifier
-                                    .height(34.dp)
+                                    .height(36.dp)
                                     .testTag("finish_manual_contour_btn")
                             ) {
                                 Icon(
@@ -1652,7 +1655,17 @@ fun EmbroideryCanvasViewport(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text(if (ar) "تطبيق الكونتور" else "Close Contour", style = MaterialTheme.typography.labelSmall)
+                                Text(if (ar) "تحديد فقط" else "Select Contour", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Button(
+                                onClick = onApplyTopChenilleChainContourStart,
+                                enabled = ptsCount >= 3,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("draft_contour_chain_start_btn")
+                            ) {
+                                Text(if (ar) "شنيط من فوق 3مم" else "Top 3mm Chain", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -1726,12 +1739,57 @@ fun EmbroideryCanvasViewport(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Button(
+                                    onClick = onApplyTopChenilleChainContourStart,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("contour_top_chain_start_btn")
+                                ) {
+                                    Text(
+                                        if (ar) "شنيط من فوق (3مم)" else "Top Chain (3mm)",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+
+                                FilledTonalButton(
+                                    onClick = onToggleContourConnectWithoutTrim,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (state.contourConnectWithoutTrim) Color(0xFF0F766E) else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (state.contourConnectWithoutTrim) Color.White else MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("contour_connect_no_trim_btn")
+                                ) {
+                                    Text(
+                                        text = if (ar) {
+                                            if (state.contourConnectWithoutTrim) "✓ توصيل بدون مقص" else "مقص عند التبديل"
+                                        } else {
+                                            if (state.contourConnectWithoutTrim) "✓ No-Trim Link" else "Color Trim"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+
+                                FilledTonalButton(
+                                    onClick = onRemoveAllExcessTrimsAndConnect,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("contour_remove_all_trims_btn")
+                                ) {
+                                    Text(if (ar) "إلغاء كل المقصات" else "Strip All Trims", style = MaterialTheme.typography.labelSmall)
+                                }
+
                                 if (inner.isManualContour) {
                                     FilledTonalButton(
                                         onClick = onStartNewManualContour,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         modifier = Modifier
-                                            .height(30.dp)
+                                            .height(34.dp)
                                             .testTag("redraw_manual_contour_btn")
                                     ) {
                                         Text(if (ar) "رسم جديد" else "Redraw", style = MaterialTheme.typography.labelSmall)
@@ -1743,7 +1801,7 @@ fun EmbroideryCanvasViewport(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
                                         modifier = Modifier
-                                            .height(30.dp)
+                                            .height(34.dp)
                                             .testTag("isolate_inner_part_btn")
                                     ) {
                                         Text(if (ar) "عزل / فصل" else "Isolate", style = MaterialTheme.typography.labelSmall)
@@ -1754,7 +1812,7 @@ fun EmbroideryCanvasViewport(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
                                         modifier = Modifier
-                                            .height(30.dp)
+                                            .height(34.dp)
                                             .testTag("contour_to_border_btn")
                                     ) {
                                         Text(if (ar) "برواز رن" else "Run Border", style = MaterialTheme.typography.labelSmall)
@@ -1765,7 +1823,7 @@ fun EmbroideryCanvasViewport(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
                                         modifier = Modifier
-                                            .height(30.dp)
+                                            .height(34.dp)
                                             .testTag("contour_to_satin_border_btn")
                                     ) {
                                         Text(if (ar) "برواز ساتان" else "Satin Border", style = MaterialTheme.typography.labelSmall)
@@ -1776,7 +1834,7 @@ fun EmbroideryCanvasViewport(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
                                         modifier = Modifier
-                                            .height(30.dp)
+                                            .height(34.dp)
                                             .testTag("contour_to_fill_btn")
                                     ) {
                                         Text(if (ar) "تعبئة" else "Fill", style = MaterialTheme.typography.labelSmall)
@@ -1788,7 +1846,7 @@ fun EmbroideryCanvasViewport(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
                                         modifier = Modifier
-                                            .height(30.dp)
+                                            .height(34.dp)
                                             .testTag("delete_inner_stitches_btn")
                                     ) {
                                         Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -1812,7 +1870,7 @@ fun EmbroideryCanvasViewport(
                                                 containerColor = if (selectedChip) Color(0xFF0891B2) else MaterialTheme.colorScheme.surfaceVariant,
                                                 contentColor = if (selectedChip) Color.White else MaterialTheme.colorScheme.onSurface
                                             ),
-                                            modifier = Modifier.height(30.dp)
+                                            modifier = Modifier.height(34.dp)
                                         ) {
                                             Text(label, style = MaterialTheme.typography.labelSmall)
                                         }
@@ -1823,7 +1881,7 @@ fun EmbroideryCanvasViewport(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
                                         modifier = Modifier
-                                            .height(30.dp)
+                                            .height(34.dp)
                                             .testTag("contour_to_border_btn")
                                     ) {
                                         Text(if (ar) "تحويل لبرواز" else "To Border", style = MaterialTheme.typography.labelSmall)
@@ -1834,7 +1892,7 @@ fun EmbroideryCanvasViewport(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
                                         modifier = Modifier
-                                            .height(30.dp)
+                                            .height(34.dp)
                                             .testTag("isolate_inner_part_btn")
                                     ) {
                                         Text(if (ar) "فصل الداخلي" else "Isolate", style = MaterialTheme.typography.labelSmall)
@@ -1845,7 +1903,7 @@ fun EmbroideryCanvasViewport(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
                                         modifier = Modifier
-                                            .height(30.dp)
+                                            .height(34.dp)
                                             .testTag("delete_inner_stitches_btn")
                                     ) {
                                         Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -3246,6 +3304,20 @@ private fun DrawScope.drawAutoInnerSelectionOverlay(
             color = coreIce,
             style = Stroke(width = 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
+
+        // علامة نقطة البداية التلقائية من أعلى الكونتور (Top Start)
+        val primaryLoop = contours.firstOrNull { it.size >= 3 }
+        if (primaryLoop != null) {
+            val rotated = StitchEngine.rotateContourToTopStart(primaryLoop)
+            val topMm = rotated.firstOrNull()
+            if (topMm != null) {
+                val topPx = mmToPx(topMm)
+                if (topPx.x in -30f..(size.width + 30f) && topPx.y in -30f..(size.height + 30f)) {
+                    drawCircle(Color(0xFFD97706), radius = 8.5f, center = topPx)
+                    drawCircle(Color.White, radius = 4.5f, center = topPx)
+                }
+            }
+        }
     }
 
     // في حالة تحديد إزاحة داخلية محددة بالمليمتر، ارسم أيضاً إطار الإزاحة الداخلي

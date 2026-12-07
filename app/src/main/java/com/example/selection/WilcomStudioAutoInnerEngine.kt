@@ -479,7 +479,7 @@ object WilcomStudioAutoInnerEngine {
             if (p.y > cMaxY) cMaxY = p.y
         }
         if (!cMinX.isFinite() || !cMaxX.isFinite() || !cMinY.isFinite() || !cMaxY.isFinite()) return null
-        if ((cMaxX - cMinX) < 1.5f && (cMaxY - cMinY) < 1.5f) return null
+        if ((cMaxX - cMinX) < 0.8f && (cMaxY - cMinY) < 0.8f) return null
 
         val contourRectMm = RectMm(cMinX, cMinY, cMaxX, cMaxY)
         val closedContour = openLoop + openLoop.first()
@@ -1145,5 +1145,29 @@ object WilcomStudioAutoInnerEngine {
                 insetMm = finalInset
             )
         }
+    }
+
+    /**
+     * Filters out interior nested hole loops that lie inside a larger outer contour loop,
+     * returning clean outer perimeter boundaries only.
+     */
+    fun extractOuterBoundaryLoops(loops: List<List<PointMm>>): List<List<PointMm>> {
+        val valid = loops.map { loop ->
+            if (loop.size > 1 && loop.first() == loop.last()) loop.dropLast(1) else loop
+        }.filter { it.size >= 3 }
+        if (valid.size <= 1) return valid
+
+        val sorted = valid.sortedByDescending { closedLoopPerimeter(it) }
+        val outerOnly = ArrayList<List<PointMm>>(sorted.size)
+        for (candidate in sorted) {
+            val probe = candidate[candidate.size / 2]
+            val isInteriorHole = outerOnly.any { larger ->
+                isPointInPolygon(probe.x, probe.y, larger)
+            }
+            if (!isInteriorHole) {
+                outerOnly.add(candidate)
+            }
+        }
+        return if (outerOnly.isNotEmpty()) outerOnly else listOf(sorted.first())
     }
 }

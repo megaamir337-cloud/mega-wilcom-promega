@@ -583,29 +583,43 @@ object StitchEngine {
         loopWidthMm: Float,
         colorIndex: Int
     ): List<StitchPoint> {
-        val base = subdividePolyline(points, stepMm.coerceIn(1.4f, 4.0f), colorIndex)
-        if (base.size < 2) return base
-        val out = mutableListOf<StitchPoint>()
-        out.add(base.first())
-        val w = loopWidthMm.coerceIn(0.4f, 1.5f)
-        for (i in 0 until base.size - 1) {
-            val a = base[i]
-            val b = base[i + 1]
+        if (points.size < 2) {
+            return points.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, colorIndex) }
+        }
+        val pitch = stepMm.coerceIn(1.5f, 4.5f)
+        val totalLen = polylineLength(points)
+        val basePts = if (totalLen >= pitch * 1.2f) {
+            val segments = max(3, (totalLen / pitch).roundToInt().coerceAtMost(4000))
+            resamplePolyline(points, segments)
+        } else {
+            points
+        }
+        if (basePts.size < 2) {
+            return basePts.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, colorIndex) }
+        }
+
+        val out = ArrayList<StitchPoint>(basePts.size * 5)
+        out.add(StitchPoint(basePts.first().x, basePts.first().y, StitchKind.NORMAL, colorIndex))
+        val w = loopWidthMm.coerceIn(0.42f, 1.45f)
+        for (i in 0 until basePts.size - 1) {
+            val a = basePts[i]
+            val b = basePts[i + 1]
             val dx = b.x - a.x
             val dy = b.y - a.y
-            val len = hypot(dx, dy).coerceAtLeast(0.05f)
+            val len = hypot(dx, dy)
+            if (len < 0.05f) continue
             val ux = dx / len
             val uy = dy / len
             val nx = -uy
             val ny = ux
             val mx = (a.x + b.x) * 0.5f
             val my = (a.y + b.y) * 0.5f
-            // Chain loop crest + tuck back + forward advance
+            // Chain loop crest + tuck back + forward advance (continuous StitchKind.NORMAL, zero trims/jumps)
             out.add(StitchPoint(mx + nx * w, my + ny * w, StitchKind.NORMAL, colorIndex))
-            out.add(StitchPoint(b.x + ux * (len * 0.14f), b.y + uy * (len * 0.14f), StitchKind.NORMAL, colorIndex))
+            out.add(StitchPoint(b.x + ux * (len * 0.12f), b.y + uy * (len * 0.12f), StitchKind.NORMAL, colorIndex))
             out.add(StitchPoint(mx - nx * w, my - ny * w, StitchKind.NORMAL, colorIndex))
-            out.add(StitchPoint(a.x + ux * (len * 0.25f), a.y + uy * (len * 0.25f), StitchKind.NORMAL, colorIndex))
-            out.add(b)
+            out.add(StitchPoint(a.x + ux * (len * 0.24f), a.y + uy * (len * 0.24f), StitchKind.NORMAL, colorIndex))
+            out.add(StitchPoint(b.x, b.y, StitchKind.NORMAL, colorIndex))
         }
         return out
     }
@@ -1670,7 +1684,7 @@ object StitchEngine {
             exitPoint = isolatedRaw.last(),
             visible = obj.visible,
             locked = false,
-            trimBeforeEntry = obj.trimBeforeEntry,
+            trimBeforeEntry = false,
             cachedStitches = isolatedCached
         )
 
@@ -1685,7 +1699,7 @@ object StitchEngine {
                     params = obj.params.copy(stitchType = StitchType.RUN),
                     visible = obj.visible,
                     locked = obj.locked,
-                    trimBeforeEntry = idx > 0 || obj.trimBeforeEntry
+                    trimBeforeEntry = false
                 )
             )
         }
@@ -4932,6 +4946,316 @@ object StitchEngine {
                 objects = resultObjs,
                 isDirty = true
             )
+        )
+    }
+
+    data class ChenilleContourStartResult(
+        val doc: com.example.model.DesignDocument,
+        val chainObjectIds: List<String>,
+        val chainStitchCount: Int,
+        val removedTrimsCount: Int,
+        val independentColor: com.example.model.ThreadColor,
+        val topStartPoint: PointMm
+    )
+
+    data class TrimCleanupStats(
+        val doc: com.example.model.DesignDocument,
+        val removedTrimsCount: Int,
+        val bridgesAddedCount: Int
+    )
+
+    /**
+     * Rotates a contour polygon so index 0 is its geometric top-most point (minimum Y on canvas),
+     * preferring horizontal-center vertices on near-flat tops so embroidery always starts from the top.
+     */
+    fun rotateContourToTopStart(loop: List<PointMm>): List<PointMm> {
+        if (loop.isEmpty()) return emptyList()
+        val open = ArrayList<PointMm>(loop.size)
+        for (pt in loop) {
+            if (!pt.x.isFinite() || !pt.y.isFinite()) continue
+            if (open.isEmpty() || hypot(pt.x - open.last().x, pt.y - open.last().y) >= 0.20f) {
+                open.add(pt)
+            }
+        }
+        if (open.size > 1 && hypot(open.first().x - open.last().x, open.first().y - open.last().y) < 0.25f) {
+            open.removeAt(open.lastIndex)
+        }
+        if (open.size < 3) return emptyList()
+
+        val bounds = boundsOfPoints(open)
+        val minY = bounds.top
+        val midX = bounds.centerX
+        var topIdx = 0
+        var bestScore = Float.POSITIVE_INFINITY
+        for (i in open.indices) {
+            val p = open[i]
+            val verticalPenalty = p.y - minY
+            // Primarily pick lowest Y (top-most); within 0.6mm vertically prefer closer to top-center
+            val score = verticalPenalty * 100f + abs(p.x - midX) * 0.08f
+            if (score < bestScore) {
+                bestScore = score
+                topIdx = i
+            }
+        }
+        val rotated = ArrayList<PointMm>(open.size)
+        for (k in open.indices) {
+            rotated.add(open[(topIdx + k) % open.size])
+        }
+        return rotated
+    }
+
+    private fun stripExcessTrimsFromObject(obj: EmbroideryObject): Pair<EmbroideryObject, Int> {
+        if (obj.locked) return obj to 0
+        var removed = 0
+        if (obj.trimBeforeEntry) removed++
+        val internalTrims = obj.cachedStitches.count { it.kind == StitchKind.TRIM }
+        if (internalTrims > 0) removed += internalTrims
+        if (removed == 0) return obj to 0
+
+        val cleanedStitches = if (internalTrims > 0) {
+            obj.cachedStitches.filter { it.kind != StitchKind.TRIM }
+        } else {
+            obj.cachedStitches
+        }
+        val nextGeom = if (internalTrims > 0 && obj.geometry is ObjectGeometry.RawStitchBlock) {
+            val pts = cleanedStitches.map { PointMm(it.x, it.y) }
+            ObjectGeometry.RawStitchBlock(if (pts.size >= 2) pts else obj.geometry.stitches)
+        } else {
+            obj.geometry
+        }
+        return obj.copy(
+            geometry = nextGeom,
+            trimBeforeEntry = false,
+            cachedStitches = cleanedStitches
+        ) to removed
+    }
+
+    /**
+     * Strips all excess TRIM commands and trimBeforeEntry flags across the design,
+     * optionally bridging disconnected same-color segments cleanly with natural running stitches.
+     */
+    fun removeAllExcessTrimsAndConnect(
+        doc: com.example.model.DesignDocument,
+        connectWithoutColorTrim: Boolean = true,
+        bridgeSameColorGaps: Boolean = true,
+        maxBridgeGapMm: Float = 85f,
+        arabicUi: Boolean = true
+    ): TrimCleanupStats {
+        if (doc.objects.isEmpty()) return TrimCleanupStats(doc, 0, 0)
+        var removedCount = 0
+        val cleanedList = ArrayList<EmbroideryObject>(doc.objects.size)
+        for (obj in doc.objects) {
+            val (cleaned, count) = stripExcessTrimsFromObject(obj)
+            removedCount += count
+            cleanedList.add(cleaned)
+        }
+        if (connectWithoutColorTrim && doc.trimOnColorChange) {
+            removedCount++
+        }
+
+        val cleanedDoc = doc.copy(
+            objects = cleanedList,
+            trimOnColorChange = if (connectWithoutColorTrim) false else doc.trimOnColorChange
+        )
+        return if (bridgeSameColorGaps) {
+            val conn = connectPathsWithoutTrim(
+                doc = cleanedDoc,
+                targetIds = emptySet(),
+                connectDifferentColors = false,
+                maxBridgeGapMm = maxBridgeGapMm,
+                arabicUi = arabicUi
+            )
+            TrimCleanupStats(
+                doc = conn.doc,
+                removedTrimsCount = removedCount + conn.trimsChanged,
+                bridgesAddedCount = conn.bridgesCount
+            )
+        } else {
+            TrimCleanupStats(
+                doc = syncStartEndAnchors(cleanedDoc.copy(isDirty = true)),
+                removedTrimsCount = removedCount,
+                bridgesAddedCount = 0
+            )
+        }
+    }
+
+    /**
+     * Converts outer/manual contour loops into real 3.0mm Chenille Chain Stitch paths starting
+     * automatically from the top-most point, placed FIRST at index 0 with an independent thread color,
+     * and smoothly transitions into the design without unwanted trims or jumps.
+     */
+    fun applyTopChenilleChainContourStart(
+        doc: com.example.model.DesignDocument,
+        contourLoops: List<List<PointMm>>,
+        chainStepMm: Float = 3.0f,
+        connectWithoutTrim: Boolean = true,
+        stripExcessTrimsInDesign: Boolean = true,
+        preferredColorIndex: Int? = null,
+        arabicUi: Boolean = true
+    ): ChenilleContourStartResult? {
+        val topRotatedLoops = contourLoops
+            .map { rotateContourToTopStart(it) }
+            .filter { it.size >= 3 }
+            .sortedBy { boundsOfPoints(it).top }
+        if (topRotatedLoops.isEmpty()) return null
+
+        // Remove previous contour start objects & old travel bridges so re-applying is clean and idempotent
+        val baseDesignObjs = doc.objects.filter {
+            it.groupId != "chenille_chain_contour_start" && it.groupId != "auto_connect_bridge"
+        }
+
+        val usedDesignColors = baseDesignObjs.filter { it.visible }.map { it.colorIndex }.toSet()
+        var nextPalette = doc.palette.toMutableList()
+        val existingPreferred = preferredColorIndex?.let { idx ->
+            nextPalette.firstOrNull { it.index == idx && idx !in usedDesignColors }
+        }
+        val independentColor: com.example.model.ThreadColor = existingPreferred
+            ?: nextPalette.firstOrNull { it.index !in usedDesignColors && it.code == "CHN-01" }
+            ?: nextPalette.firstOrNull { it.index !in usedDesignColors }
+            ?: run {
+                val nextIdx = (nextPalette.maxOfOrNull { it.index } ?: -1) + 1
+                val created = com.example.model.ThreadColor(
+                    index = nextIdx,
+                    code = "CHN-01",
+                    brand = "Chenille",
+                    name = "Chain Start",
+                    nameAr = "شنيط البداية",
+                    argb = 0xFFFFB703L
+                )
+                nextPalette.add(created)
+                created
+            }
+
+        val step = chainStepMm.coerceIn(1.5f, 4.5f)
+        val chainObjs = topRotatedLoops.mapIndexed { idx, poly ->
+            regenerate(
+                EmbroideryObject(
+                    id = "chain_contour_start_${idx}_${System.nanoTime()}",
+                    name = if (arabicUi) {
+                        if (topRotatedLoops.size == 1) "كونتور شنيط البداية (3 مم)" else "كونتور شنيط البداية ${idx + 1}"
+                    } else {
+                        if (topRotatedLoops.size == 1) "Top Chain Start (3mm)" else "Top Chain Start ${idx + 1}"
+                    },
+                    toolLabel = "Chenille Chain",
+                    colorIndex = independentColor.index,
+                    geometry = ObjectGeometry.ClosedShape(poly),
+                    params = StitchParams(
+                        stitchType = StitchType.CHENILLE_CHAIN,
+                        stitchLengthMm = step,
+                        borderWidthMm = 2.3f,
+                        underlay1 = UnderlayType.NONE,
+                        underlay2 = UnderlayType.NONE,
+                        tieInOut = false
+                    ),
+                    groupId = "chenille_chain_contour_start",
+                    trimBeforeEntry = false
+                )
+            )
+        }.filter { it.cachedStitches.isNotEmpty() }
+
+        if (chainObjs.isEmpty()) return null
+
+        var removedTrims = 0
+        val cleanedDesignObjs = if (stripExcessTrimsInDesign) {
+            baseDesignObjs.map { obj ->
+                val (cleaned, r) = stripExcessTrimsFromObject(obj)
+                removedTrims += r
+                cleaned
+            }
+        } else {
+            baseDesignObjs.mapIndexed { idx, obj ->
+                if (idx == 0 && connectWithoutTrim && !obj.locked && obj.trimBeforeEntry) {
+                    removedTrims++
+                    obj.copy(trimBeforeEntry = false)
+                } else obj
+            }
+        }
+
+        val finalList = ArrayList<EmbroideryObject>(chainObjs.size + cleanedDesignObjs.size + 4)
+        finalList.addAll(chainObjs)
+
+        val firstVisibleDesign = cleanedDesignObjs.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() }
+        if (connectWithoutTrim && firstVisibleDesign != null) {
+            val contourEnd = normalEndpointsOf(chainObjs.last()).second
+            val designStart = normalEndpointsOf(firstVisibleDesign).first
+            val entryGap = hypot(designStart.x - contourEnd.x, designStart.y - contourEnd.y)
+            if (entryGap in 2.5f..120f) {
+                finalList.add(
+                    regenerate(
+                        EmbroideryObject(
+                            id = "bridge_contour_entry_${System.nanoTime()}",
+                            name = if (arabicUi) "توصيل البداية للرسمة" else "Contour Entry Bridge",
+                            toolLabel = "Connect Bridge",
+                            colorIndex = firstVisibleDesign.colorIndex,
+                            geometry = ObjectGeometry.OpenShape(listOf(contourEnd, designStart)),
+                            params = StitchParams(
+                                stitchType = StitchType.RUN,
+                                stitchLengthMm = 3.2f,
+                                underlay1 = UnderlayType.NONE,
+                                underlay2 = UnderlayType.NONE
+                            ),
+                            groupId = "auto_connect_bridge",
+                            trimBeforeEntry = false
+                        )
+                    )
+                )
+            }
+        }
+        finalList.addAll(cleanedDesignObjs)
+
+        if (connectWithoutTrim && doc.trimOnColorChange) {
+            removedTrims++
+        }
+
+        val preppedDoc = doc.copy(
+            objects = finalList,
+            palette = nextPalette,
+            startEndMode = com.example.model.StartEndMode.AUTO_FIRST_LAST,
+            startAnchor = null,
+            endAnchor = null,
+            leadInJumpOffsetMm = null,
+            trimOnColorChange = if (connectWithoutTrim) false else doc.trimOnColorChange,
+            isDirty = true
+        )
+
+        val finalDoc = if (stripExcessTrimsInDesign && cleanedDesignObjs.size > 1) {
+            // Also bridge disconnected same-color segments inside the design cleanly without trims
+            val bridged = connectPathsWithoutTrim(
+                doc = preppedDoc,
+                targetIds = cleanedDesignObjs.map { it.id }.toSet(),
+                connectDifferentColors = false,
+                maxBridgeGapMm = 80f,
+                arabicUi = arabicUi
+            )
+            // Keep our contour entry bridge intact if created
+            val entryBridge = finalList.firstOrNull { it.id.startsWith("bridge_contour_entry_") }
+            if (entryBridge != null && bridged.doc.objects.none { it.id == entryBridge.id }) {
+                val rebuilt = ArrayList<EmbroideryObject>(bridged.doc.objects.size + 1)
+                var inserted = false
+                for (o in bridged.doc.objects) {
+                    if (!inserted && o.groupId != "chenille_chain_contour_start") {
+                        rebuilt.add(entryBridge)
+                        inserted = true
+                    }
+                    rebuilt.add(o)
+                }
+                bridged.doc.copy(objects = rebuilt)
+            } else {
+                bridged.doc
+            }
+        } else {
+            preppedDoc
+        }
+
+        val chainCount = chainObjs.sumOf { it.stitchCount }
+        val topStartPt = normalEndpointsOf(chainObjs.first()).first
+        return ChenilleContourStartResult(
+            doc = finalDoc,
+            chainObjectIds = chainObjs.map { it.id },
+            chainStitchCount = chainCount,
+            removedTrimsCount = removedTrims,
+            independentColor = independentColor,
+            topStartPoint = topStartPt
         )
     }
 }

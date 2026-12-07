@@ -110,6 +110,7 @@ data class WilcomUiState(
     val activeOuterClipBoundsMm: RectMm? = null,
     val activeInnerSelection: DesignAutoInnerSelection? = null,
     val manualContourPoints: List<PointMm> = emptyList(),
+    val contourConnectWithoutTrim: Boolean = true,
     val statusMessage: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false
@@ -3455,29 +3456,206 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun toggleContourConnectWithoutTrim() {
+        _uiState.update { st ->
+            val next = !st.contourConnectWithoutTrim
+            val ar = st.arabicUi
+            st.copy(
+                contourConnectWithoutTrim = next,
+                statusMessage = if (ar) {
+                    if (next) "توصيل الكونتور بالرسمة بدون مقص: مفعّل"
+                    else "قص خيط تلقائي بين لون الكونتور وبداية الرسمة: مفعّل"
+                } else {
+                    if (next) "Connect contour to design without trim: ON"
+                    else "Trim on color switch after contour: ON"
+                }
+            )
+        }
+    }
+
+    fun applyTopChenilleChainContourStart(
+        pointsOverride: List<PointMm>? = null,
+        connectWithoutTrim: Boolean = _uiState.value.contourConnectWithoutTrim,
+        stripExcessTrims: Boolean = true
+    ) {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val doc = state.activeDoc
+        val ar = state.arabicUi
+
+        val candidateLoops: List<List<PointMm>> = when {
+            pointsOverride != null && pointsOverride.size >= 3 -> listOf(pointsOverride)
+            state.manualContourPoints.size >= 3 -> listOf(state.manualContourPoints)
+            state.activeInnerSelection != null -> {
+                val inner = state.activeInnerSelection
+                if (inner.isManualContour) {
+                    listOf(inner.innerContoursMm.firstOrNull() ?: inner.innerPathMm)
+                } else {
+                    WilcomStudioAutoInnerEngine.extractOuterBoundaryLoops(
+                        inner.innerContoursMm.ifEmpty { listOf(inner.innerPathMm) }
+                    )
+                }
+            }
+            else -> {
+                val targetIds = if (state.selectedObjectIds.isNotEmpty()) state.selectedObjectIds else emptySet()
+                val auto = WilcomStudioAutoInnerEngine.applyAutoInnerForObjects(
+                    objects = doc.objects,
+                    selectedObjectIds = targetIds,
+                    customInsetMm = null,
+                    outerClipBoundsMm = state.activeOuterClipBoundsMm
+                )
+                if (auto != null) {
+                    WilcomStudioAutoInnerEngine.extractOuterBoundaryLoops(
+                        auto.innerContoursMm.ifEmpty { listOf(auto.innerPathMm) }
+                    )
+                } else emptyList()
+            }
+        }
+
+        if (candidateLoops.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) {
+                        "ارسم كونتور حول الرسمة أو حدد التصميم أولاً لتشغيل غرز السلسلة"
+                    } else {
+                        "Draw a contour around the design or select shapes first"
+                    }
+                )
+            }
+            return
+        }
+
+        fun applyResult(res: StitchEngine.ChenilleContourStartResult?) {
+            if (res == null) {
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) "مسار الكونتور صغير جداً — ارسم محيطاً أوسع" else "Contour too small for Chenille Chain"
+                    )
+                }
+                return
+            }
+            updateActiveDoc { res.doc }
+            _uiState.update {
+                it.copy(
+                    activeTool = ToolMode.SELECT,
+                    selectedObjectIds = res.chainObjectIds.toSet(),
+                    activeInnerSelection = null,
+                    activeOuterClipBoundsMm = null,
+                    manualContourPoints = emptyList(),
+                    view = it.view.copy(showStartEndMarkers = true),
+                    statusMessage = if (ar) {
+                        val trimMsg = if (connectWithoutTrim) "بدون مقص" else "مع قص عند اللون"
+                        "بدء شنيط سلسلة 3مم من فوق (${res.chainStitchCount} غرزة) بلون مستقل • $trimMsg • إزالة ${res.removedTrimsCount} مقص"
+                    } else {
+                        "Top 3mm Chenille Chain Start (${res.chainStitchCount} st, independent color) • Removed ${res.removedTrimsCount} trims"
+                    }
+                )
+            }
+        }
+
+        val visibleStitches = computeVisibleStitchCount(doc)
+        if (visibleStitches <= 15_000) {
+            val res = StitchEngine.applyTopChenilleChainContourStart(
+                doc = doc,
+                contourLoops = candidateLoops,
+                chainStepMm = 3.0f,
+                connectWithoutTrim = connectWithoutTrim,
+                stripExcessTrimsInDesign = stripExcessTrims,
+                arabicUi = ar
+            )
+            applyResult(res)
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val res = StitchEngine.applyTopChenilleChainContourStart(
+                    doc = doc,
+                    contourLoops = candidateLoops,
+                    chainStepMm = 3.0f,
+                    connectWithoutTrim = connectWithoutTrim,
+                    stripExcessTrimsInDesign = stripExcessTrims,
+                    arabicUi = ar
+                )
+                withContext(Dispatchers.Main) {
+                    applyResult(res)
+                }
+            }
+        }
+    }
+
+    fun removeAllExcessTrimsAndConnect() {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val doc = state.activeDoc
+        val ar = state.arabicUi
+        if (doc.objects.isEmpty()) return
+
+        fun applyCleanup(stats: StitchEngine.TrimCleanupStats) {
+            updateActiveDoc { stats.doc }
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) {
+                        "تم إلغاء ${stats.removedTrimsCount} مقص زائد وتوصيل الرسمة طبيعياً (${stats.bridgesAddedCount} وصلة)"
+                    } else {
+                        "Removed ${stats.removedTrimsCount} excess trims & connected naturally (${stats.bridgesAddedCount} bridges)"
+                    }
+                )
+            }
+        }
+
+        val visibleStitches = computeVisibleStitchCount(doc)
+        if (visibleStitches <= 15_000) {
+            applyCleanup(
+                StitchEngine.removeAllExcessTrimsAndConnect(
+                    doc = doc,
+                    connectWithoutColorTrim = state.contourConnectWithoutTrim,
+                    bridgeSameColorGaps = true,
+                    arabicUi = ar
+                )
+            )
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val stats = StitchEngine.removeAllExcessTrimsAndConnect(
+                    doc = doc,
+                    connectWithoutColorTrim = state.contourConnectWithoutTrim,
+                    bridgeSameColorGaps = true,
+                    arabicUi = ar
+                )
+                withContext(Dispatchers.Main) {
+                    applyCleanup(stats)
+                }
+            }
+        }
+    }
+
     fun convertInnerContourToBorder(asSatinBorder: Boolean = false) {
         if (!guardEditUnlocked()) return
         val state = _uiState.value
         val inner = state.activeInnerSelection ?: return
-        val loops = inner.innerContoursMm.ifEmpty { listOf(inner.innerPathMm) }
-        if (loops.isEmpty()) return
+        val rawLoops = if (inner.isManualContour) {
+            listOf(inner.innerContoursMm.firstOrNull() ?: inner.innerPathMm)
+        } else {
+            WilcomStudioAutoInnerEngine.extractOuterBoundaryLoops(
+                inner.innerContoursMm.ifEmpty { listOf(inner.innerPathMm) }
+            )
+        }
+        if (rawLoops.isEmpty()) return
         val ar = state.arabicUi
         val colorIdx = state.activeColorIndex
-        val newBorders = loops.mapIndexedNotNull { idx, loop ->
-            if (loop.size < 3) return@mapIndexedNotNull null
-            val openClosed = if (loop.first() == loop.last()) loop else (loop + loop.first())
+        val newBorders = rawLoops.mapIndexedNotNull { idx, rawLoop ->
+            val topRotated = StitchEngine.rotateContourToTopStart(rawLoop)
+            if (topRotated.size < 3) return@mapIndexedNotNull null
+            val openClosed = topRotated + topRotated.first()
             val params = if (asSatinBorder) {
                 StitchParams(
                     stitchType = StitchType.SATIN,
                     borderWidthMm = 2.4f,
                     stitchSpacingMm = 0.42f,
-                    tieInOut = true
+                    tieInOut = false
                 )
             } else {
                 StitchParams(
                     stitchType = StitchType.TRIPLE_RUN,
-                    stitchLengthMm = 2.4f,
-                    tieInOut = true
+                    stitchLengthMm = 3.0f,
+                    tieInOut = false
                 )
             }
             StitchEngine.regenerate(
@@ -3492,12 +3670,12 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     colorIndex = colorIdx,
                     geometry = ObjectGeometry.OpenShape(openClosed),
                     params = params,
-                    trimBeforeEntry = true
+                    trimBeforeEntry = false
                 )
             )
         }
         if (newBorders.isEmpty()) return
-        updateActiveDoc { cur -> cur.copy(objects = cur.objects + newBorders) }
+        updateActiveDoc { cur -> cur.copy(objects = newBorders + cur.objects) }
         val borderStitches = newBorders.sumOf { it.stitchCount }
         _uiState.update {
             it.copy(
@@ -3506,9 +3684,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 activeOuterClipBoundsMm = null,
                 activeInnerSelection = if (inner.isManualContour) null else it.activeInnerSelection,
                 statusMessage = if (ar) {
-                    "تم تحويل الكونتور إلى برواز تطريز ($borderStitches غرزة)"
+                    "تم تحويل الكونتور إلى برواز يبدأ من فوق بدون مقص ($borderStitches غرزة)"
                 } else {
-                    "Converted contour to embroidery border ($borderStitches st)"
+                    "Converted contour to top-start border without trims ($borderStitches st)"
                 }
             )
         }

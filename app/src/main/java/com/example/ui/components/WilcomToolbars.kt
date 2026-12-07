@@ -144,6 +144,8 @@ fun WilcomMenuBar(
     onShowLeadInJumpDialog: () -> Unit,
     onShowSpeedOptimizeDialog: () -> Unit,
     onShowTrimManagerDialog: () -> Unit,
+    onApplyTopChenilleChainContourStart: () -> Unit = {},
+    onRemoveAllExcessTrimsAndConnect: () -> Unit = {},
     onShowWilcomProToolsDialog: () -> Unit,
     onStartEndAtLastStitch: () -> Unit,
     onShowStartEndDialog: () -> Unit,
@@ -316,6 +318,14 @@ fun WilcomMenuBar(
             DropdownMenuItem(
                 text = { Text(if (ar) "إزالة الغرز الميتة والمقصات الوهمية..." else "Clean Dead Stitches & Phantom Trims...") },
                 onClick = { closeAndRun(onShowCleanStitchesDialog) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "تشغيل كونتور شنيط من فوق (سلسلة 3مم)" else "Top 3mm Chenille Chain Contour Start") },
+                onClick = { closeAndRun(onApplyTopChenilleChainContourStart) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "إلغاء كل المقصات الزائدة وتوصيل الرسمة" else "Strip All Excess Trims & Connect") },
+                onClick = { closeAndRun(onRemoveAllExcessTrimsAndConnect) }
             )
             DropdownMenuItem(
                 text = { Text(if (ar) "إزالة الجامب القصير (أقل من مسافة)..." else "Remove Short Jumps (< mm)...") },
@@ -519,6 +529,8 @@ fun StandardAndViewToolbar(
     onShowLeadInJumpDialog: () -> Unit,
     onShowSpeedOptimizeDialog: () -> Unit,
     onShowTrimManagerDialog: () -> Unit,
+    onApplyTopChenilleChainContourStart: () -> Unit = {},
+    onRemoveAllExcessTrimsAndConnect: () -> Unit = {},
     onShowWilcomProToolsDialog: () -> Unit,
     onStartEndAtLastStitch: () -> Unit,
     onToggleEditLock: () -> Unit = {}
@@ -676,6 +688,18 @@ fun StandardAndViewToolbar(
             active = false,
             tag = "toolbar_remove_jumps",
             onClick = onShowRemoveShortJumpsDialog
+        )
+        ToolbarChipBtn(
+            label = if (ar) "شنيط من فوق 3مم" else "Top Chain 3mm",
+            active = state.activeDoc.objects.any { it.groupId == "chenille_chain_contour_start" },
+            tag = "toolbar_top_chain_contour",
+            onClick = onApplyTopChenilleChainContourStart
+        )
+        ToolbarChipBtn(
+            label = if (ar) "إزالة كل المقصات" else "No Trims",
+            active = !state.activeDoc.trimOnColorChange,
+            tag = "toolbar_strip_all_trims",
+            onClick = onRemoveAllExcessTrimsAndConnect
         )
         ToolbarChipBtn(
             label = if (ar) "جامب بداية" else "Lead Jump",
