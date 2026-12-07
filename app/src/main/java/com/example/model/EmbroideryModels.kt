@@ -75,6 +75,7 @@ enum class ToolMode(val label: String, val labelAr: String, val shortcut: String
     SELECT("Select", "تحديد", "O"),
     SELECT_STRUCTURE("Structure Select", "تحديد الهيكل", "G"),
     MANUAL_CONTOUR("Manual Contour", "كونتور يدوي", "C"),
+    EXTRACT_OUTLINE("Extract Outline", "نزع التحديد", "N"),
     SELECT_PART("Select Part", "تحديد جزء", "K"),
     RESHAPE("Reshape", "تشكيل النقاط", "H"),
     COMPLEX_FILL("Complex Fill", "تعبئة معقدة", "F"),

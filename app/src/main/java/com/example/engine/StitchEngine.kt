@@ -2583,36 +2583,57 @@ object StitchEngine {
         if (obj.locked) return obj
         return when (val g = obj.geometry) {
             is ObjectGeometry.RawStitchBlock -> {
-                val flipped = obj.copy(
-                    geometry = ObjectGeometry.RawStitchBlock(g.stitches.reversed()),
-                    entryPoint = obj.exitPoint,
-                    exitPoint = obj.entryPoint
+                val baseStitches = if (obj.cachedStitches.isNotEmpty()) {
+                    obj.cachedStitches
+                } else {
+                    g.stitches.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, obj.colorIndex) }
+                }
+                val filteredReversed = baseStitches
+                    .filter { it.kind != StitchKind.END && it.kind != StitchKind.COLOR_CHANGE }
+                    .asReversed()
+                    .dropWhile { it.kind != StitchKind.NORMAL }
+                    .dropLastWhile { it.kind != StitchKind.NORMAL }
+                val rawPts = filteredReversed
+                    .filter { it.kind == StitchKind.NORMAL }
+                    .map { PointMm(it.x, it.y) }
+                if (rawPts.isEmpty()) return obj
+                val updated = obj.copy(
+                    geometry = ObjectGeometry.RawStitchBlock(rawPts),
+                    trimBeforeEntry = false,
+                    cachedStitches = filteredReversed
                 )
-                regenerate(flipped)
+                val (startPt, endPt) = normalEndpointsOf(updated)
+                updated.copy(entryPoint = startPt, exitPoint = endPt)
             }
             is ObjectGeometry.OpenShape -> {
-                val flipped = obj.copy(
-                    geometry = ObjectGeometry.OpenShape(g.points.reversed()),
-                    entryPoint = obj.exitPoint,
-                    exitPoint = obj.entryPoint
+                val regen = regenerate(
+                    obj.copy(
+                        geometry = ObjectGeometry.OpenShape(g.points.reversed()),
+                        trimBeforeEntry = false
+                    )
                 )
-                regenerate(flipped)
+                val (startPt, endPt) = normalEndpointsOf(regen)
+                regen.copy(entryPoint = startPt, exitPoint = endPt)
             }
             is ObjectGeometry.ColumnPairs -> {
-                val flipped = obj.copy(
-                    geometry = ObjectGeometry.ColumnPairs(g.railA.reversed(), g.railB.reversed()),
-                    entryPoint = obj.exitPoint,
-                    exitPoint = obj.entryPoint
+                val regen = regenerate(
+                    obj.copy(
+                        geometry = ObjectGeometry.ColumnPairs(g.railA.reversed(), g.railB.reversed()),
+                        trimBeforeEntry = false
+                    )
                 )
-                regenerate(flipped)
+                val (startPt, endPt) = normalEndpointsOf(regen)
+                regen.copy(entryPoint = startPt, exitPoint = endPt)
             }
             else -> {
-                val toggled = obj.copy(
-                    params = obj.params.copy(reverseStitchPath = !obj.params.reverseStitchPath),
-                    entryPoint = obj.exitPoint,
-                    exitPoint = obj.entryPoint
+                val regen = regenerate(
+                    obj.copy(
+                        params = obj.params.copy(reverseStitchPath = !obj.params.reverseStitchPath),
+                        trimBeforeEntry = false
+                    )
                 )
-                regenerate(toggled)
+                val (startPt, endPt) = normalEndpointsOf(regen)
+                regen.copy(entryPoint = startPt, exitPoint = endPt)
             }
         }
     }
@@ -5257,6 +5278,297 @@ object StitchEngine {
             independentColor = independentColor,
             topStartPoint = topStartPt
         )
+    }
+
+    data class OutlineExtractionResult(
+        val doc: com.example.model.DesignDocument,
+        val extractedObject: EmbroideryObject,
+        val extractedStitchesCount: Int,
+        val remainingStitchesCount: Int
+    )
+
+    private fun isOutlineCandidateObject(obj: EmbroideryObject): Boolean {
+        if (obj.geometry is ObjectGeometry.OpenShape) return true
+        if (obj.groupId == "extracted_outline" || obj.groupId == "chenille_chain_contour_start") return true
+        return obj.params.stitchType == StitchType.RUN ||
+            obj.params.stitchType == StitchType.TRIPLE_RUN ||
+            obj.params.stitchType == StitchType.MOTIF_RUN ||
+            obj.params.stitchType == StitchType.CHENILLE_CHAIN ||
+            (obj.params.stitchType == StitchType.SATIN && obj.geometry !is ObjectGeometry.ClosedShape)
+    }
+
+    private fun inferOutlineStitchType(pts: List<PointMm>, baseParams: StitchParams): StitchType {
+        if (baseParams.stitchType == StitchType.CHENILLE_CHAIN ||
+            baseParams.stitchType == StitchType.TRIPLE_RUN ||
+            baseParams.stitchType == StitchType.SATIN ||
+            baseParams.stitchType == StitchType.RUN
+        ) {
+            return baseParams.stitchType
+        }
+        if (pts.size < 8) return StitchType.RUN
+        var sharpReversals = 0
+        var totalSteps = 0
+        for (i in 1 until pts.lastIndex) {
+            val dx1 = pts[i].x - pts[i - 1].x
+            val dy1 = pts[i].y - pts[i - 1].y
+            val dx2 = pts[i + 1].x - pts[i].x
+            val dy2 = pts[i + 1].y - pts[i].y
+            val l1 = hypot(dx1, dy1)
+            val l2 = hypot(dx2, dy2)
+            if (l1 > 0.2f && l2 > 0.2f) {
+                val dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
+                if (dot < -0.5f) sharpReversals++
+                totalSteps++
+            }
+        }
+        return if (totalSteps > 0 && sharpReversals.toFloat() / totalSteps >= 0.45f) {
+            StitchType.SATIN
+        } else {
+            StitchType.RUN
+        }
+    }
+
+    /**
+     * Partitions a RawStitchBlock's stitches into contiguous tracks broken at JUMP/TRIM commands,
+     * distance jumps >= [jumpGapMm], or a clear structural boundary between smooth perimeter running
+     * and dense alternating fill scanlines.
+     */
+    private fun partitionRawOutlineSegments(
+        stitches: List<StitchPoint>,
+        jumpGapMm: Float = 12.5f
+    ): List<List<PointMm>> {
+        val primary = mutableListOf<MutableList<PointMm>>()
+        var cur = mutableListOf<PointMm>()
+        for (s in stitches) {
+            if (s.kind == StitchKind.END || s.kind == StitchKind.COLOR_CHANGE) continue
+            if (s.kind == StitchKind.JUMP || s.kind == StitchKind.TRIM) {
+                if (cur.size >= 2) {
+                    primary.add(cur)
+                    cur = mutableListOf()
+                } else {
+                    cur.clear()
+                }
+                continue
+            }
+            val p = PointMm(s.x, s.y)
+            if (cur.isNotEmpty()) {
+                val prev = cur.last()
+                if (hypot(p.x - prev.x, p.y - prev.y) >= jumpGapMm) {
+                    if (cur.size >= 2) {
+                        primary.add(cur)
+                    }
+                    cur = mutableListOf()
+                }
+            }
+            cur.add(p)
+        }
+        if (cur.size >= 2) primary.add(cur)
+
+        // If a single continuous run fuses a perimeter outline directly into an interior fill (no jump),
+        // look for a clear boundary between a smooth outer run (low reversals) and dense alternating scanlines.
+        if (primary.size == 1 && primary[0].size >= 26) {
+            val pts = primary[0]
+            val window = 8
+            val reversalRate = FloatArray(pts.size)
+            for (i in 1 until pts.lastIndex) {
+                val startW = max(1, i - window / 2)
+                val endW = min(pts.lastIndex - 1, i + window / 2)
+                var rev = 0
+                var cnt = 0
+                for (k in startW..endW) {
+                    val dx1 = pts[k].x - pts[k - 1].x
+                    val dy1 = pts[k].y - pts[k - 1].y
+                    val dx2 = pts[k + 1].x - pts[k].x
+                    val dy2 = pts[k + 1].y - pts[k].y
+                    val l1 = hypot(dx1, dy1)
+                    val l2 = hypot(dx2, dy2)
+                    if (l1 > 0.25f && l2 > 0.25f) {
+                        if ((dx1 * dx2 + dy1 * dy2) / (l1 * l2) < -0.60f) rev++
+                        cnt++
+                    }
+                }
+                reversalRate[i] = if (cnt > 0) rev.toFloat() / cnt else 0f
+            }
+            // Check prefix smooth run -> fill OR fill -> suffix smooth run
+            var splitIdx = -1
+            // Case 1: smooth run first (indices 0..split), then dense fill
+            for (i in 8..(pts.size - 12)) {
+                val prefixAvg = (2 until i).map { reversalRate[it] }.average()
+                val suffixAvg = (i until min(pts.size - 1, i + 12)).map { reversalRate[it] }.average()
+                if (prefixAvg < 0.18 && suffixAvg >= 0.55) {
+                    splitIdx = i
+                    break
+                }
+            }
+            // Case 2: dense fill first, then smooth outline suffix
+            if (splitIdx < 0) {
+                for (i in (pts.size - 10) downTo 12) {
+                    val suffixAvg = (i until pts.lastIndex).map { reversalRate[it] }.average()
+                    val prefixAvg = (max(2, i - 12) until i).map { reversalRate[it] }.average()
+                    if (suffixAvg < 0.18 && prefixAvg >= 0.55) {
+                        splitIdx = i
+                        break
+                    }
+                }
+            }
+            if (splitIdx in 6..(pts.size - 6)) {
+                return listOf(
+                    pts.subList(0, splitIdx).toList(),
+                    pts.subList(splitIdx, pts.size).toList()
+                )
+            }
+        }
+        return primary
+    }
+
+    /**
+     * Extracts/peels an existing outline or border tapped at [pointMm] into an independent editable
+     * [EmbroideryObject] inside [doc.objects] without modifying unrelated fills or adding trims.
+     */
+    fun extractOutlineAtPoint(
+        doc: com.example.model.DesignDocument,
+        pointMm: PointMm,
+        maxToleranceMm: Float = 9.0f,
+        arabicUi: Boolean = true
+    ): OutlineExtractionResult? {
+        val candidates = doc.objects.filter { it.visible && !it.locked && it.cachedStitches.isNotEmpty() }
+        if (candidates.isEmpty()) return null
+
+        data class HitInfo(
+            val obj: EmbroideryObject,
+            val distMm: Float,
+            val isOutline: Boolean
+        )
+
+        val hits = candidates.mapNotNull { obj ->
+            var bestD = Float.MAX_VALUE
+            for (s in obj.cachedStitches) {
+                if (s.kind != StitchKind.NORMAL) continue
+                val d = hypot(s.x - pointMm.x, s.y - pointMm.y)
+                if (d < bestD) bestD = d
+            }
+            if (bestD <= maxToleranceMm) HitInfo(obj, bestD, isOutlineCandidateObject(obj)) else null
+        }
+        if (hits.isEmpty()) return null
+
+        val minDist = hits.minOf { it.distMm }
+        // If an outline runs right along a fill edge (within 1.8mm of closest stitch), prefer the outline
+        val chosenHit = hits
+            .filter { it.distMm <= minDist + 1.8f }
+            .sortedWith(compareByDescending<HitInfo> { it.isOutline }.thenBy { it.distMm })
+            .first()
+        val hitObj = chosenHit.obj
+
+        val extractNum = doc.objects.count { it.groupId == "extracted_outline" } + 1
+        val extractedLabel = if (arabicUi) "تحديد منزوع $extractNum" else "Extracted Outline $extractNum"
+
+        if (hitObj.geometry is ObjectGeometry.RawStitchBlock) {
+            val segments = partitionRawOutlineSegments(hitObj.cachedStitches, jumpGapMm = 12.5f)
+            if (segments.size >= 2) {
+                var bestSegIdx = 0
+                var bestSegDist = Float.MAX_VALUE
+                segments.forEachIndexed { idx, seg ->
+                    for (pt in seg) {
+                        val d = hypot(pt.x - pointMm.x, pt.y - pointMm.y)
+                        if (d < bestSegDist) {
+                            bestSegDist = d
+                            bestSegIdx = idx
+                        }
+                    }
+                }
+                val segPts = segments[bestSegIdx]
+                val outlineType = inferOutlineStitchType(segPts, hitObj.params)
+                val cachedSeg = segPts.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, hitObj.colorIndex) }
+                val rawExtracted = EmbroideryObject(
+                    id = "extracted_outline_${System.nanoTime()}",
+                    name = extractedLabel,
+                    toolLabel = if (arabicUi) "تحديد منزوع" else "Extracted Outline",
+                    colorIndex = hitObj.colorIndex,
+                    geometry = ObjectGeometry.RawStitchBlock(segPts),
+                    params = hitObj.params.copy(stitchType = outlineType, underlay1 = UnderlayType.NONE, underlay2 = UnderlayType.NONE),
+                    entryPoint = segPts.first(),
+                    exitPoint = segPts.last(),
+                    visible = hitObj.visible,
+                    locked = false,
+                    groupId = "extracted_outline",
+                    trimBeforeEntry = false,
+                    cachedStitches = cachedSeg
+                )
+
+                val remainingSegObjs = segments.mapIndexedNotNull { idx, seg ->
+                    if (idx == bestSegIdx || seg.size < 2) null
+                    else {
+                        val remCached = seg.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, hitObj.colorIndex) }
+                        EmbroideryObject(
+                            id = if (idx == 0 || (bestSegIdx == 0 && idx == 1)) hitObj.id else "${hitObj.id}_rem_${idx}_${System.nanoTime()}",
+                            name = hitObj.name,
+                            toolLabel = hitObj.toolLabel,
+                            colorIndex = hitObj.colorIndex,
+                            geometry = ObjectGeometry.RawStitchBlock(seg),
+                            params = hitObj.params,
+                            entryPoint = seg.first(),
+                            exitPoint = seg.last(),
+                            visible = hitObj.visible,
+                            locked = hitObj.locked,
+                            groupId = hitObj.groupId,
+                            trimBeforeEntry = false,
+                            cachedStitches = remCached
+                        )
+                    }
+                }
+
+                val rebuilt = doc.objects.flatMap { cur ->
+                    if (cur.id == hitObj.id) remainingSegObjs + rawExtracted else listOf(cur)
+                }
+                val nextDoc = syncStartEndAnchors(doc.copy(objects = rebuilt, isDirty = true))
+                val remStitches = remainingSegObjs.sumOf { it.stitchCount }
+                return OutlineExtractionResult(
+                    doc = nextDoc,
+                    extractedObject = rawExtracted,
+                    extractedStitchesCount = rawExtracted.stitchCount,
+                    remainingStitchesCount = remStitches
+                )
+            }
+        }
+
+        // Single-segment or vector outline object: isolate cleanly in place as an editable extracted outline
+        val (sPt, ePt) = normalEndpointsOf(hitObj)
+        val isolatedObj = hitObj.copy(
+            name = if (hitObj.groupId == "extracted_outline") hitObj.name else extractedLabel,
+            groupId = "extracted_outline",
+            trimBeforeEntry = false,
+            locked = false,
+            entryPoint = sPt,
+            exitPoint = ePt
+        )
+        val rebuilt = doc.objects.map { if (it.id == hitObj.id) isolatedObj else it }
+        val nextDoc = syncStartEndAnchors(doc.copy(objects = rebuilt, isDirty = true))
+        val remStitches = rebuilt.filter { it.id != isolatedObj.id && it.visible }.sumOf { it.stitchCount }
+        return OutlineExtractionResult(
+            doc = nextDoc,
+            extractedObject = isolatedObj,
+            extractedStitchesCount = isolatedObj.stitchCount,
+            remainingStitchesCount = remStitches
+        )
+    }
+
+    /**
+     * Moves an object cleanly to [targetIndex] (e.g. 0 for design start or lastIndex for design end)
+     * without introducing trims.
+     */
+    fun moveObjectToIndex(
+        doc: com.example.model.DesignDocument,
+        objectId: String,
+        targetIndex: Int
+    ): com.example.model.DesignDocument {
+        val curIdx = doc.objects.indexOfFirst { it.id == objectId }
+        if (curIdx < 0 || doc.objects.size <= 1) return doc
+        val clampedTarget = targetIndex.coerceIn(0, doc.objects.lastIndex)
+        if (curIdx == clampedTarget && !doc.objects[curIdx].trimBeforeEntry) return doc
+        val list = doc.objects.toMutableList()
+        val moved = list.removeAt(curIdx).copy(trimBeforeEntry = false)
+        list.add(clampedTarget, moved)
+        return syncStartEndAnchors(doc.copy(objects = list, isDirty = true))
     }
 }
 

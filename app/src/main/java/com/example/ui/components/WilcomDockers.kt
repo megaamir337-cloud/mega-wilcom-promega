@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -27,12 +28,18 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -84,6 +91,11 @@ fun ColorObjectListDocker(
     onThinColor: (Int) -> Unit = {},
     onDeleteColor: (Int) -> Unit = {},
     onOpenColorManager: () -> Unit = {},
+    onReversePath: (String) -> Unit = {},
+    onMoveToStart: (String) -> Unit = {},
+    onMoveToEnd: (String) -> Unit = {},
+    onDeleteObject: (String) -> Unit = {},
+    onIsolateAsOutline: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -249,6 +261,94 @@ fun ColorObjectListDocker(
                     }
                 }
             } else {
+                val selectedObj = state.selectedObject
+                if (selectedObj != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(StudioCobalt.copy(alpha = 0.08f))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = if (ar) "تعديل المحدد: ${selectedObj.name}" else "Selected: ${selectedObj.name}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = StudioCobalt,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onReversePath(selectedObj.id) },
+                                enabled = !selectedObj.locked && !state.editLocked,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("obj_list_reverse_path_btn")
+                            ) {
+                                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "عكس البداية" else "Reverse", fontSize = 11.sp)
+                            }
+                            FilledTonalButton(
+                                onClick = { onMoveToStart(selectedObj.id) },
+                                enabled = !state.editLocked && doc.objects.size > 1,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("obj_list_move_start_btn")
+                            ) {
+                                Icon(Icons.Default.VerticalAlignTop, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text(if (ar) "أول التصميم" else "First", fontSize = 11.sp)
+                            }
+                            FilledTonalButton(
+                                onClick = { onMoveToEnd(selectedObj.id) },
+                                enabled = !state.editLocked && doc.objects.size > 1,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("obj_list_move_end_btn")
+                            ) {
+                                Icon(Icons.Default.VerticalAlignBottom, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text(if (ar) "آخر التصميم" else "Last", fontSize = 11.sp)
+                            }
+                            if (selectedObj.groupId != "extracted_outline") {
+                                FilledTonalButton(
+                                    onClick = onIsolateAsOutline,
+                                    enabled = !selectedObj.locked && !state.editLocked,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("obj_list_isolate_btn")
+                                ) {
+                                    Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(if (ar) "عزل" else "Isolate", fontSize = 11.sp)
+                                }
+                            }
+                            Button(
+                                onClick = { onDeleteObject(selectedObj.id) },
+                                enabled = !selectedObj.locked && !state.editLocked,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("obj_list_delete_btn")
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text(if (ar) "حذف" else "Delete", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
                 LazyColumn(modifier = Modifier.weight(1f)) {
                     items(doc.objects, key = { it.id }) { obj ->
                         val selected = obj.id in state.selectedObjectIds
@@ -270,12 +370,28 @@ fun ColorObjectListDocker(
                             )
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = obj.name,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = obj.name,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (obj.groupId == "extracted_outline") {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color(0xFF0891B2).copy(alpha = 0.18f)
+                                        ) {
+                                            Text(
+                                                text = if (ar) "منزوع" else "Isolated",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                color = Color(0xFF0891B2),
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = if (ar) "${obj.params.stitchType.labelAr} • ${obj.stitchCount} غرزة" else "${obj.params.stitchType.label} • ${obj.stitchCount} st",
                                     style = MaterialTheme.typography.labelSmall,
@@ -321,6 +437,10 @@ fun ObjectPropertiesDocker(
     onRotate90: () -> Unit,
     onCenterToHoop: () -> Unit,
     onOpenThinDensityDialog: () -> Unit = {},
+    onReversePath: () -> Unit = {},
+    onMoveToStart: () -> Unit = {},
+    onMoveToEnd: () -> Unit = {},
+    onDeleteSelected: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -388,7 +508,19 @@ fun ObjectPropertiesDocker(
                     when (tabIndex) {
                         0 -> StitchPropertiesTab(obj, ar, onUpdateParams, onOpenThinDensityDialog)
                         1 -> UnderlayPropertiesTab(obj, ar, onUpdateParams)
-                        else -> TransformPropertiesTab(obj, ar, onUpdateExactSize, onMirrorH, onMirrorV, onRotate90, onCenterToHoop)
+                        else -> TransformPropertiesTab(
+                            obj = obj,
+                            ar = ar,
+                            onUpdateExactSize = onUpdateExactSize,
+                            onMirrorH = onMirrorH,
+                            onMirrorV = onMirrorV,
+                            onRotate90 = onRotate90,
+                            onCenterToHoop = onCenterToHoop,
+                            onReversePath = onReversePath,
+                            onMoveToStart = onMoveToStart,
+                            onMoveToEnd = onMoveToEnd,
+                            onDeleteSelected = onDeleteSelected
+                        )
                     }
                 }
             }
@@ -593,7 +725,11 @@ private fun TransformPropertiesTab(
     onMirrorH: () -> Unit,
     onMirrorV: () -> Unit,
     onRotate90: () -> Unit,
-    onCenterToHoop: () -> Unit
+    onCenterToHoop: () -> Unit,
+    onReversePath: () -> Unit = {},
+    onMoveToStart: () -> Unit = {},
+    onMoveToEnd: () -> Unit = {},
+    onDeleteSelected: () -> Unit = {}
 ) {
     val bounds = remember(obj) { StitchEngine.boundsOfObject(obj) }
     var wText by remember(obj.id, bounds.width) { mutableStateOf("%.1f".format(bounds.width)) }
@@ -640,6 +776,53 @@ private fun TransformPropertiesTab(
         Icon(Icons.Default.CenterFocusStrong, contentDescription = "Center to Hoop", modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         Text(if (ar) "توسيط داخل الطارة" else "Center to Hoop")
+    }
+
+    HorizontalDivider()
+    Text(
+        text = if (ar) "مسار البداية والترتيب" else "Start Path & Sequence",
+        style = MaterialTheme.typography.titleSmall
+    )
+    FilledTonalButton(
+        onClick = onReversePath,
+        enabled = !obj.locked,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("props_reverse_path_btn")
+    ) {
+        Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (ar) "عكس مسار البداية والنهاية" else "Reverse Start / End Path")
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        FilledTonalButton(
+            onClick = onMoveToStart,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("props_move_to_start_btn")
+        ) {
+            Text(if (ar) "أول التصميم" else "Move First", fontSize = 11.sp)
+        }
+        FilledTonalButton(
+            onClick = onMoveToEnd,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("props_move_to_end_btn")
+        ) {
+            Text(if (ar) "آخر التصميم" else "Move Last", fontSize = 11.sp)
+        }
+    }
+    Button(
+        onClick = onDeleteSelected,
+        enabled = !obj.locked,
+        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("props_delete_object_btn")
+    ) {
+        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (ar) "حذف هذا العنصر" else "Delete Object")
     }
 }
 

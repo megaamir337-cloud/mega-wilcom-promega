@@ -446,7 +446,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 activeTool = if (it.activeTool in listOf(
                         ToolMode.SET_MACHINE_START,
                         ToolMode.ADD_TRIM,
-                        ToolMode.REMOVE_TRIM
+                        ToolMode.REMOVE_TRIM,
+                        ToolMode.EXTRACT_OUTLINE
                     )
                 ) ToolMode.SELECT else it.activeTool,
                 draftPoints = emptyList(),
@@ -3771,6 +3772,257 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
+        }
+    }
+
+    fun extractOutlineAtCanvasPoint(pointMm: PointMm) {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val doc = state.activeDoc
+        val ar = state.arabicUi
+        val currentScale = (lastBasePxPerMm * state.zoom).coerceAtLeast(0.5f)
+        val hitTolerance = (18f / currentScale).coerceIn(6.5f, 14f)
+
+        fun applyExtraction(res: StitchEngine.OutlineExtractionResult?) {
+            if (res == null) {
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) {
+                            "اضغط مباشرة على التحديد أو البرواز داخل الرسمة لنزعه"
+                        } else {
+                            "Tap directly on an outline or border stitch to extract it"
+                        }
+                    )
+                }
+                return
+            }
+            updateActiveDoc { res.doc }
+            _uiState.update {
+                it.copy(
+                    activeTool = ToolMode.SELECT,
+                    selectedObjectIds = setOf(res.extractedObject.id),
+                    activeOuterClipBoundsMm = null,
+                    activeInnerSelection = null,
+                    manualContourPoints = emptyList(),
+                    view = it.view.copy(showStartEndMarkers = true),
+                    dockers = it.dockers.copy(colorObjectList = true),
+                    statusMessage = if (ar) {
+                        "تم نزع التحديد وعزله (${res.extractedStitchesCount} غرزة) — يمكنك عكس البداية أو نقله أو حذفه"
+                    } else {
+                        "Extracted outline (${res.extractedStitchesCount} st) — ready to reverse path, reorder, or delete"
+                    }
+                )
+            }
+        }
+
+        val totalStitches = computeVisibleStitchCount(doc)
+        if (totalStitches <= 15_000) {
+            applyExtraction(
+                StitchEngine.extractOutlineAtPoint(
+                    doc = doc,
+                    pointMm = pointMm,
+                    maxToleranceMm = hitTolerance,
+                    arabicUi = ar
+                )
+            )
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val res = StitchEngine.extractOutlineAtPoint(
+                    doc = doc,
+                    pointMm = pointMm,
+                    maxToleranceMm = hitTolerance,
+                    arabicUi = ar
+                )
+                withContext(Dispatchers.Main) {
+                    applyExtraction(res)
+                }
+            }
+        }
+    }
+
+    fun isolateManualSelectionAsExtractedOutline() {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val ar = state.arabicUi
+        if (state.activeInnerSelection != null) {
+            isolateInnerSelectionAsPart()
+            _uiState.update { st ->
+                val isolatedIds = st.selectedObjectIds
+                val relabeled = if (isolatedIds.isNotEmpty()) {
+                    var idx = st.activeDoc.objects.count { it.groupId == "extracted_outline" } + 1
+                    st.activeDoc.copy(
+                        objects = st.activeDoc.objects.map { o ->
+                            if (o.id in isolatedIds) {
+                                o.copy(
+                                    name = if (ar) "تحديد منزوع ${idx++}" else "Extracted Outline ${idx++}",
+                                    groupId = "extracted_outline",
+                                    trimBeforeEntry = false
+                                )
+                            } else o
+                        }
+                    )
+                } else st.activeDoc
+                st.copy(
+                    tabs = st.tabs.mapIndexed { i, d -> if (i == st.activeTabIndex) relabeled else d },
+                    view = st.view.copy(showStartEndMarkers = true),
+                    dockers = st.dockers.copy(colorObjectList = true),
+                    statusMessage = if (ar) {
+                        "تم نزع التحديد وعزله كعنصر مستقل في قائمة الكائنات"
+                    } else {
+                        "Isolated selection into Color-Object List for editing"
+                    }
+                )
+            }
+            return
+        }
+
+        val selIds = state.selectedObjectIds
+        if (selIds.isEmpty()) {
+            selectTool(ToolMode.EXTRACT_OUTLINE)
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) {
+                        "اضغط على التحديد الموجود بالرسمة لنزعه وعزله"
+                    } else {
+                        "Tap an outline in the design to extract and isolate it"
+                    }
+                )
+            }
+            return
+        }
+
+        var nextNum = state.activeDoc.objects.count { it.groupId == "extracted_outline" } + 1
+        updateActiveDoc { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.id in selIds && !obj.locked) {
+                        val newName = if (obj.groupId == "extracted_outline") obj.name
+                        else if (ar) "تحديد منزوع ${nextNum++}" else "Extracted Outline ${nextNum++}"
+                        obj.copy(
+                            name = newName,
+                            groupId = "extracted_outline",
+                            trimBeforeEntry = false
+                        )
+                    } else obj
+                }
+            )
+        }
+        _uiState.update {
+            it.copy(
+                activeTool = ToolMode.SELECT,
+                view = it.view.copy(showStartEndMarkers = true),
+                dockers = it.dockers.copy(colorObjectList = true),
+                statusMessage = if (ar) {
+                    "تم عزل التحديد كعنصر مستقل — جاهز لعكس المسار أو نقله أو حذفه"
+                } else {
+                    "Isolated outline in Object List — ready to reverse, reorder, or delete"
+                }
+            )
+        }
+    }
+
+    fun reverseSelectedPath(objectId: String? = null) {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val targetIds = if (objectId != null) setOf(objectId) else state.selectedObjectIds
+        if (targetIds.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "حدد التحديد أو الكائن أولاً لعكس مساره" else "Select an object first to reverse path")
+            }
+            return
+        }
+        var reversedCount = 0
+        updateActiveDoc { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.id in targetIds && !obj.locked) {
+                        reversedCount++
+                        StitchEngine.reverseObjectStitchDirection(obj)
+                    } else obj
+                }
+            )
+        }
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = targetIds,
+                view = it.view.copy(showStartEndMarkers = true),
+                statusMessage = if (ar) {
+                    if (reversedCount > 0) "تم عكس مسار البداية والنهاية بدون مقصات"
+                    else "العنصر مقفول — فك القفل أولاً"
+                } else {
+                    if (reversedCount > 0) "Reversed start/end stitch path (no trims added)"
+                    else "Object is locked — unlock first"
+                }
+            )
+        }
+    }
+
+    fun moveObjectToDesignStart(objectId: String? = null) {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val targetId = objectId ?: state.selectedObjectIds.firstOrNull()
+        if (targetId == null) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "حدد الكائن أولاً لنقله لأول التصميم" else "Select an object first")
+            }
+            return
+        }
+        updateActiveDoc { doc -> StitchEngine.moveObjectToIndex(doc, targetId, 0) }
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = setOf(targetId),
+                view = it.view.copy(showStartEndMarkers = true),
+                statusMessage = if (ar) "تم نقل التحديد إلى أول التصميم (البداية)" else "Moved outline to start of design"
+            )
+        }
+    }
+
+    fun moveObjectToDesignEnd(objectId: String? = null) {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val targetId = objectId ?: state.selectedObjectIds.firstOrNull()
+        if (targetId == null) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "حدد الكائن أولاً لنقله لآخر التصميم" else "Select an object first")
+            }
+            return
+        }
+        updateActiveDoc { doc ->
+            StitchEngine.moveObjectToIndex(doc, targetId, doc.objects.lastIndex)
+        }
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = setOf(targetId),
+                view = it.view.copy(showStartEndMarkers = true),
+                statusMessage = if (ar) "تم نقل التحديد إلى آخر التصميم (النهاية)" else "Moved outline to end of design"
+            )
+        }
+    }
+
+    fun deleteObjectById(objectId: String) {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val target = state.activeDoc.objects.firstOrNull { it.id == objectId } ?: return
+        if (target.locked) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "العنصر مقفول — افتح القفل أولاً قبل الحذف" else "Object is locked — unlock before deleting")
+            }
+            return
+        }
+        updateActiveDoc { doc ->
+            doc.copy(objects = doc.objects.filterNot { it.id == objectId })
+        }
+        _uiState.update {
+            val remainingSelection = it.selectedObjectIds - objectId
+            it.copy(
+                selectedObjectIds = remainingSelection,
+                activeInnerSelection = if (remainingSelection.isEmpty()) null else it.activeInnerSelection,
+                statusMessage = if (ar) "تم حذف «${target.name}» من التصميم" else "Deleted \"${target.name}\""
+            )
         }
     }
 

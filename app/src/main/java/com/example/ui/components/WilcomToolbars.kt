@@ -128,6 +128,10 @@ fun WilcomMenuBar(
     onShowZoomDialog: () -> Unit,
     onSelectStructureTool: () -> Unit = {},
     onManualContourTool: () -> Unit = {},
+    onExtractOutlineTool: () -> Unit = {},
+    onReversePath: () -> Unit = {},
+    onMoveToDesignStart: () -> Unit = {},
+    onMoveToDesignEnd: () -> Unit = {},
     onSelectWholeStructureAutoInner: () -> Unit = {},
     onToggleAutoInnerSelection: () -> Unit = {},
     onSelectPartTool: () -> Unit,
@@ -211,6 +215,7 @@ fun WilcomMenuBar(
             DropdownMenuItem(text = { Text(if (ar) "تحديد الكل" else "Select All") }, onClick = { closeAndRun(onSelectAll) })
             DropdownMenuItem(text = { Text(if (ar) "تحديد الهيكل ← داخلي تلقائي" else "Structure Select -> Auto Inner") }, onClick = { closeAndRun(onSelectStructureTool) })
             DropdownMenuItem(text = { Text(if (ar) "تحديد كونتور يدوي (باليد / نقاط)" else "Manual Contour (Freehand / Polygon)") }, onClick = { closeAndRun(onManualContourTool) })
+            DropdownMenuItem(text = { Text(if (ar) "نزع تحديد من الرسمة (بالضغط)" else "Extract Outline from Design") }, onClick = { closeAndRun(onExtractOutlineTool) })
             DropdownMenuItem(text = { Text(if (ar) "تحديد داخلي تلقائي لكامل التصميم" else "Auto Inner Select Full Design") }, onClick = { closeAndRun(onSelectWholeStructureAutoInner) })
             DropdownMenuItem(
                 text = { Text("${if (state.autoInnerSelectionEnabled) "✓ " else ""}${if (ar) "تفعيل التحديد الداخلي التلقائي" else "Auto Inner Selection Mode"}") },
@@ -319,6 +324,23 @@ fun WilcomMenuBar(
                 text = { Text(if (ar) "إزالة الغرز الميتة والمقصات الوهمية..." else "Clean Dead Stitches & Phantom Trims...") },
                 onClick = { closeAndRun(onShowCleanStitchesDialog) }
             )
+            DropdownMenuItem(
+                text = { Text(if (ar) "نزع تحديد من الرسمة وعزله للتعديل" else "Extract & Isolate Outline from Design") },
+                onClick = { closeAndRun(onExtractOutlineTool) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "عكس مسار البداية والنهاية للمحدد" else "Reverse Start / End Path") },
+                onClick = { closeAndRun(onReversePath) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "نقل المحدد لأول التصميم (البداية)" else "Move Selected to Design Start") },
+                onClick = { closeAndRun(onMoveToDesignStart) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "نقل المحدد لآخر التصميم (النهاية)" else "Move Selected to Design End") },
+                onClick = { closeAndRun(onMoveToDesignEnd) }
+            )
+            HorizontalDivider()
             DropdownMenuItem(
                 text = { Text(if (ar) "تشغيل كونتور شنيط من فوق (سلسلة 3مم)" else "Top 3mm Chenille Chain Contour Start") },
                 onClick = { closeAndRun(onApplyTopChenilleChainContourStart) }
@@ -515,6 +537,10 @@ fun StandardAndViewToolbar(
     onShowZoomDialog: () -> Unit,
     onSelectStructureTool: () -> Unit = {},
     onManualContourTool: () -> Unit = {},
+    onExtractOutlineTool: () -> Unit = {},
+    onReversePath: () -> Unit = {},
+    onMoveToDesignStart: () -> Unit = {},
+    onMoveToDesignEnd: () -> Unit = {},
     onToggleAutoInnerSelection: () -> Unit = {},
     onSelectPartTool: () -> Unit,
     onBreakApartParts: () -> Unit,
@@ -604,6 +630,30 @@ fun StandardAndViewToolbar(
             active = state.activeTool == ToolMode.MANUAL_CONTOUR,
             tag = "toolbar_manual_contour",
             onClick = onManualContourTool
+        )
+        ToolbarChipBtn(
+            label = if (ar) "نزع التحديد" else "Extract",
+            active = state.activeTool == ToolMode.EXTRACT_OUTLINE,
+            tag = "toolbar_extract_outline",
+            onClick = onExtractOutlineTool
+        )
+        ToolbarChipBtn(
+            label = if (ar) "عكس البداية" else "Reverse",
+            active = false,
+            tag = "toolbar_reverse_path",
+            onClick = onReversePath
+        )
+        ToolbarChipBtn(
+            label = if (ar) "أول التصميم" else "First",
+            active = false,
+            tag = "toolbar_move_to_start",
+            onClick = onMoveToDesignStart
+        )
+        ToolbarChipBtn(
+            label = if (ar) "آخر التصميم" else "Last",
+            active = false,
+            tag = "toolbar_move_to_end",
+            onClick = onMoveToDesignEnd
         )
         ToolbarChipBtn(
             label = if (ar) "داخلي تلقائي" else "Auto Inner",
@@ -749,6 +799,7 @@ fun LeftDigitizingToolbox(
             ToolMode.SELECT to Icons.Default.NearMe,
             ToolMode.SELECT_STRUCTURE to Icons.Default.HighlightAlt,
             ToolMode.MANUAL_CONTOUR to Icons.Default.Draw,
+            ToolMode.EXTRACT_OUTLINE to Icons.Default.Layers,
             ToolMode.SELECT_PART to Icons.Default.CropFree,
             ToolMode.RESHAPE to Icons.Default.Edit,
             ToolMode.COMPLEX_FILL to Icons.Default.Pentagon,
@@ -803,6 +854,7 @@ fun LeftDigitizingToolbox(
                             when (tool) {
                                 ToolMode.SELECT_STRUCTURE -> "الهيكل"
                                 ToolMode.MANUAL_CONTOUR -> "كونتور"
+                                ToolMode.EXTRACT_OUTLINE -> "نزع"
                                 ToolMode.SELECT_PART -> "جزء"
                                 ToolMode.ADD_TRIM -> "مقص+"
                                 ToolMode.REMOVE_TRIM -> "مقص-"

@@ -303,6 +303,10 @@ fun WilcomStudioScreen(
                 onShowZoomDialog = { showZoomDialog = true },
                 onSelectStructureTool = { viewModel.selectTool(ToolMode.SELECT_STRUCTURE) },
                 onManualContourTool = { viewModel.selectTool(ToolMode.MANUAL_CONTOUR) },
+                onExtractOutlineTool = { viewModel.selectTool(ToolMode.EXTRACT_OUTLINE) },
+                onReversePath = { viewModel.reverseSelectedPath() },
+                onMoveToDesignStart = { viewModel.moveObjectToDesignStart() },
+                onMoveToDesignEnd = { viewModel.moveObjectToDesignEnd() },
                 onSelectWholeStructureAutoInner = { viewModel.selectWholeStructureAutoInner() },
                 onToggleAutoInnerSelection = { viewModel.toggleAutoInnerSelection() },
                 onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
@@ -378,6 +382,10 @@ fun WilcomStudioScreen(
                 onShowZoomDialog = { showZoomDialog = true },
                 onSelectStructureTool = { viewModel.selectTool(ToolMode.SELECT_STRUCTURE) },
                 onManualContourTool = { viewModel.selectTool(ToolMode.MANUAL_CONTOUR) },
+                onExtractOutlineTool = { viewModel.selectTool(ToolMode.EXTRACT_OUTLINE) },
+                onReversePath = { viewModel.reverseSelectedPath() },
+                onMoveToDesignStart = { viewModel.moveObjectToDesignStart() },
+                onMoveToDesignEnd = { viewModel.moveObjectToDesignEnd() },
                 onToggleAutoInnerSelection = { viewModel.toggleAutoInnerSelection() },
                 onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
                 onBreakApartParts = { viewModel.breakApartIntoParts() },
@@ -481,7 +489,9 @@ fun WilcomStudioScreen(
                             onStartNewManualContour = { viewModel.startNewManualContour() },
                             onApplyTopChenilleChainContourStart = { viewModel.applyTopChenilleChainContourStart() },
                             onToggleContourConnectWithoutTrim = { viewModel.toggleContourConnectWithoutTrim() },
-                            onRemoveAllExcessTrimsAndConnect = { viewModel.removeAllExcessTrimsAndConnect() }
+                            onRemoveAllExcessTrimsAndConnect = { viewModel.removeAllExcessTrimsAndConnect() },
+                            onExtractOutlineTap = { pt -> viewModel.extractOutlineAtCanvasPoint(pt) },
+                            onIsolateAsOutline = { viewModel.isolateManualSelectionAsExtractedOutline() }
                         )
 
                         // On compact portrait screens, dockers slide over right edge
@@ -508,6 +518,11 @@ fun WilcomStudioScreen(
                                         },
                                         onDeleteColor = { ci -> viewModel.deleteColor(ci) },
                                         onOpenColorManager = { showColorManagerDialog = true },
+                                        onReversePath = { id -> viewModel.reverseSelectedPath(id) },
+                                        onMoveToStart = { id -> viewModel.moveObjectToDesignStart(id) },
+                                        onMoveToEnd = { id -> viewModel.moveObjectToDesignEnd(id) },
+                                        onDeleteObject = { id -> viewModel.deleteObjectById(id) },
+                                        onIsolateAsOutline = { viewModel.isolateManualSelectionAsExtractedOutline() },
                                         onClose = { viewModel.updateDockers { it.copy(colorObjectList = false) } }
                                     )
                                 }
@@ -524,6 +539,10 @@ fun WilcomStudioScreen(
                                             thinPreselectedColorIndex = null
                                             showThinDensityDialog = true
                                         },
+                                        onReversePath = { viewModel.reverseSelectedPath() },
+                                        onMoveToStart = { viewModel.moveObjectToDesignStart() },
+                                        onMoveToEnd = { viewModel.moveObjectToDesignEnd() },
+                                        onDeleteSelected = { viewModel.deleteSelected() },
                                         onClose = { viewModel.updateDockers { it.copy(objectProperties = false) } }
                                     )
                                 }
@@ -550,6 +569,11 @@ fun WilcomStudioScreen(
                                 },
                                 onDeleteColor = { ci -> viewModel.deleteColor(ci) },
                                 onOpenColorManager = { showColorManagerDialog = true },
+                                onReversePath = { id -> viewModel.reverseSelectedPath(id) },
+                                onMoveToStart = { id -> viewModel.moveObjectToDesignStart(id) },
+                                onMoveToEnd = { id -> viewModel.moveObjectToDesignEnd(id) },
+                                onDeleteObject = { id -> viewModel.deleteObjectById(id) },
+                                onIsolateAsOutline = { viewModel.isolateManualSelectionAsExtractedOutline() },
                                 onClose = { viewModel.updateDockers { it.copy(colorObjectList = false) } }
                             )
                         }
@@ -566,6 +590,10 @@ fun WilcomStudioScreen(
                                     thinPreselectedColorIndex = null
                                     showThinDensityDialog = true
                                 },
+                                onReversePath = { viewModel.reverseSelectedPath() },
+                                onMoveToStart = { viewModel.moveObjectToDesignStart() },
+                                onMoveToEnd = { viewModel.moveObjectToDesignEnd() },
+                                onDeleteSelected = { viewModel.deleteSelected() },
                                 onClose = { viewModel.updateDockers { it.copy(objectProperties = false) } }
                             )
                         }

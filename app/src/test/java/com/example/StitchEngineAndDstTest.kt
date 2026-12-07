@@ -1894,4 +1894,111 @@ class StitchEngineAndDstTest {
         assertEquals(0, cleaned.buildMachineStitches().count { it.kind == StitchKind.TRIM })
         assertTrue(cleaned.objects.any { it.groupId == "auto_connect_bridge" })
     }
+
+    @Test
+    fun extractOutlineAndStartPathManipulationWorksEndToEnd() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+        vm.newBlankDesignTab()
+
+        // Create a merged RawStitchBlock (like an imported DST color block) containing:
+        // 1) A fill block near (-10..10, -10..10)
+        // 2) A JUMP followed by an outer border outline along y = -28..28, x = -28..28
+        val mergedStitches = mutableListOf<StitchPoint>()
+        for (row in 0 until 12) {
+            val y = -10f + row * 1.6f
+            val xs = if (row % 2 == 0) listOf(-10f, -5f, 0f, 5f, 10f) else listOf(10f, 5f, 0f, -5f, -10f)
+            for (x in xs) {
+                mergedStitches.add(StitchPoint(x, y, StitchKind.NORMAL, 0))
+            }
+        }
+        // Realistic 3.5mm-step outer perimeter border around [-28..28]
+        val outlinePts = buildList {
+            for (x in -28..28 step 4) add(PointMm(x.toFloat(), -28f))
+            for (y in -24..28 step 4) add(PointMm(28f, y.toFloat()))
+            for (x in 24 downTo -28 step 4) add(PointMm(x.toFloat(), 28f))
+            for (y in 24 downTo -24 step 4) add(PointMm(-28f, y.toFloat()))
+        }
+        mergedStitches.add(StitchPoint(outlinePts.first().x, outlinePts.first().y, StitchKind.JUMP, 0))
+        for (p in outlinePts) {
+            mergedStitches.add(StitchPoint(p.x, p.y, StitchKind.NORMAL, 0))
+        }
+
+        val mergedObj = EmbroideryObject(
+            id = "merged_dst_block",
+            name = "Merged Block",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(mergedStitches.filter { it.kind == StitchKind.NORMAL }.map { PointMm(it.x, it.y) }),
+            params = StitchParams(stitchType = StitchType.RUN),
+            cachedStitches = mergedStitches
+        )
+        val fillerTail = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "tail_fill",
+                name = "Tail Fill",
+                toolLabel = "Tatami",
+                colorIndex = 1,
+                geometry = ObjectGeometry.ClosedShape(
+                    listOf(PointMm(40f, -10f), PointMm(55f, -10f), PointMm(55f, 10f), PointMm(40f, 10f))
+                ),
+                params = StitchParams(stitchType = StitchType.TATAMI)
+            )
+        )
+        val doc = SampleDesigns.createBlankDesign(1).copy(objects = listOf(mergedObj, fillerTail))
+        vm.loadDocumentForTest(doc)
+
+        // 1. Activate Extract Outline tool and tap directly on top-right outline point (28, -28)
+        vm.selectTool(ToolMode.EXTRACT_OUTLINE)
+        vm.extractOutlineAtCanvasPoint(PointMm(27.5f, -27.5f))
+
+        val afterExtract = vm.uiState.value
+        assertEquals(ToolMode.SELECT, afterExtract.activeTool)
+        assertTrue(afterExtract.dockers.colorObjectList)
+        assertTrue(afterExtract.view.showStartEndMarkers)
+        assertEquals(3, afterExtract.activeDoc.objects.size)
+
+        val extracted = afterExtract.selectedObject!!
+        assertEquals("extracted_outline", extracted.groupId)
+        assertEquals(outlinePts.size, extracted.stitchCount)
+        assertTrue(!extracted.trimBeforeEntry)
+        assertEquals(-28f, extracted.cachedStitches.first().x, 0.1f)
+        assertEquals(-28f, extracted.cachedStitches.first().y, 0.1f)
+        assertEquals(-28f, extracted.cachedStitches.last().x, 0.1f)
+        assertEquals(-24f, extracted.cachedStitches.last().y, 0.1f)
+
+        // Remaining inner fill stays completely intact
+        val remainingMerged = afterExtract.activeDoc.objects.first { it.id == "merged_dst_block" }
+        assertEquals(60, remainingMerged.stitchCount)
+
+        // 2. Reverse start path -> flips start and end points 1:1 with zero trims added
+        vm.reverseSelectedPath(extracted.id)
+        val reversed = vm.uiState.value.selectedObject!!
+        assertEquals(-28f, reversed.cachedStitches.first().x, 0.1f)
+        assertEquals(-24f, reversed.cachedStitches.first().y, 0.1f)
+        assertEquals(-28f, reversed.cachedStitches.last().x, 0.1f)
+        assertEquals(-28f, reversed.cachedStitches.last().y, 0.1f)
+        assertEquals(0, reversed.cachedStitches.count { it.kind == StitchKind.TRIM })
+        assertEquals(reversed.cachedStitches.first().y, reversed.entryPoint!!.y, 0.1f)
+
+        // 3. Move to start (index 0) and then move to end (lastIndex)
+        vm.moveObjectToDesignStart(reversed.id)
+        assertEquals(reversed.id, vm.uiState.value.activeDoc.objects.first().id)
+        assertTrue(!vm.uiState.value.activeDoc.objects.first().trimBeforeEntry)
+
+        vm.moveObjectToDesignEnd(reversed.id)
+        assertEquals(reversed.id, vm.uiState.value.activeDoc.objects.last().id)
+
+        // 4. Delete extracted outline cleanly, then undo back to restored merged block
+        vm.deleteObjectById(reversed.id)
+        assertEquals(2, vm.uiState.value.activeDoc.objects.size)
+        assertTrue(vm.uiState.value.activeDoc.objects.none { it.id == reversed.id })
+
+        // Undo delete -> moveEnd -> moveStart -> reverse -> extract
+        repeat(5) { vm.undo() }
+        val restored = vm.uiState.value.activeDoc
+        assertEquals(2, restored.objects.size)
+        assertEquals(60 + outlinePts.size, restored.objects.first().stitchCount)
+    }
 }
+

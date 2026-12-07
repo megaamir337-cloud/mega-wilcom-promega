@@ -312,6 +312,8 @@ fun EmbroideryCanvasViewport(
     onApplyTopChenilleChainContourStart: () -> Unit = {},
     onToggleContourConnectWithoutTrim: () -> Unit = {},
     onRemoveAllExcessTrimsAndConnect: () -> Unit = {},
+    onExtractOutlineTap: (PointMm) -> Unit = {},
+    onIsolateAsOutline: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val doc = state.activeDoc
@@ -603,6 +605,9 @@ fun EmbroideryCanvasViewport(
                                             } else {
                                                 onAddManualContourPoint(mm)
                                             }
+                                        }
+                                        ToolMode.EXTRACT_OUTLINE -> {
+                                            onExtractOutlineTap(mm)
                                         }
                                         else -> Unit
                                     }
@@ -1796,7 +1801,7 @@ fun EmbroideryCanvasViewport(
                                     }
 
                                     Button(
-                                        onClick = onIsolateInnerSelection,
+                                        onClick = onIsolateAsOutline,
                                         enabled = inner.selectedStitchCount > 0,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
@@ -1804,7 +1809,7 @@ fun EmbroideryCanvasViewport(
                                             .height(34.dp)
                                             .testTag("isolate_inner_part_btn")
                                     ) {
-                                        Text(if (ar) "عزل / فصل" else "Isolate", style = MaterialTheme.typography.labelSmall)
+                                        Text(if (ar) "نزع وعزل للتعديل" else "Extract & Isolate", style = MaterialTheme.typography.labelSmall)
                                     }
 
                                     Button(
@@ -1888,14 +1893,14 @@ fun EmbroideryCanvasViewport(
                                     }
 
                                     Button(
-                                        onClick = onIsolateInnerSelection,
+                                        onClick = onIsolateAsOutline,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
                                         modifier = Modifier
                                             .height(34.dp)
                                             .testTag("isolate_inner_part_btn")
                                     ) {
-                                        Text(if (ar) "فصل الداخلي" else "Isolate", style = MaterialTheme.typography.labelSmall)
+                                        Text(if (ar) "نزع وعزل التحديد" else "Extract Outline", style = MaterialTheme.typography.labelSmall)
                                     }
 
                                     Button(
@@ -1911,6 +1916,40 @@ fun EmbroideryCanvasViewport(
                                         Text(if (ar) "حذف" else "Delete", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
+                            }
+                        }
+                    }
+                } else if (state.activeTool == ToolMode.EXTRACT_OUTLINE && !state.slowRedraw.active) {
+                    val ar = state.arabicUi
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .testTag("extract_outline_hint_bar"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (ar) {
+                                    "اضغط على التحديد أو البرواز في الرسمة لنزعه وعزله كعنصر مستقل"
+                                } else {
+                                    "Tap an outline or border in the design to extract and isolate it"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF38BDF8)
+                            )
+                            FilledTonalButton(
+                                onClick = onCancelDraft,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(if (ar) "إلغاء" else "Cancel", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
