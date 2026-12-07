@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -122,6 +123,7 @@ private enum class DragMode {
     ZOOM_BOX,
     SELECT_PART_BOX,
     SELECT_STRUCTURE_BOX,
+    DRAW_MANUAL_CONTOUR,
     MEASURE
 }
 
@@ -301,6 +303,12 @@ fun EmbroideryCanvasViewport(
     onTrimCanvasTap: (PointMm, Boolean) -> Unit = { _, _ -> },
     onDeselectAll: () -> Unit = {},
     onToggleEditLock: () -> Unit = {},
+    onAddManualContourPoint: (PointMm) -> Unit = {},
+    onUndoManualContourPoint: () -> Unit = {},
+    onClearManualContourDraft: () -> Unit = {},
+    onFinishManualContour: (List<PointMm>?, Boolean) -> Unit = { _, _ -> },
+    onConvertContourToFill: () -> Unit = {},
+    onStartNewManualContour: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val doc = state.activeDoc
@@ -312,9 +320,11 @@ fun EmbroideryCanvasViewport(
         (min(canvasSize.width, canvasSize.height).toFloat() / 165f).coerceIn(1.8f, 6.5f)
     }
 
-    // Local high-frequency zoom/pan state avoids full-screen ViewModel recomposition during pinch/pan
+    // Local high-frequency zoom/pan & cursor state avoids full-screen ViewModel recomposition during pinch/pan/drag
     var liveZoom by remember { mutableFloatStateOf(state.zoom) }
     var livePanMm by remember { mutableStateOf(state.panMm) }
+    var liveCursorMm by remember { mutableStateOf(state.cursorMm) }
+    var lastCursorEmitMs by remember { mutableLongStateOf(0L) }
     var isGestureStreaming by remember { mutableStateOf(false) }
     var panToolMeasureMode by remember { mutableStateOf(false) }
 
@@ -323,6 +333,10 @@ fun EmbroideryCanvasViewport(
             liveZoom = state.zoom
             livePanMm = state.panMm
         }
+    }
+
+    LaunchedEffect(state.cursorMm) {
+        liveCursorMm = state.cursorMm
     }
 
     LaunchedEffect(liveZoom, livePanMm) {
@@ -342,6 +356,15 @@ fun EmbroideryCanvasViewport(
     val latestPxPerMm by rememberUpdatedState(pxPerMm)
     val latestLiveZoom by rememberUpdatedState(liveZoom)
     val latestLivePanMm by rememberUpdatedState(livePanMm)
+
+    fun emitCursorThrottled(mm: PointMm, force: Boolean = false) {
+        liveCursorMm = mm
+        val now = System.currentTimeMillis()
+        if (force || now - lastCursorEmitMs >= 65L) {
+            lastCursorEmitMs = now
+            onCursorMove(mm)
+        }
+    }
 
     fun mmToPx(p: PointMm): Offset {
         val sz = latestCanvasSize
@@ -371,6 +394,7 @@ fun EmbroideryCanvasViewport(
     var partBoxEndMm by remember { mutableStateOf<PointMm?>(null) }
     var structBoxStartMm by remember { mutableStateOf<PointMm?>(null) }
     var structBoxEndMm by remember { mutableStateOf<PointMm?>(null) }
+    var freehandContourPts by remember { mutableStateOf<List<PointMm>>(emptyList()) }
     var activeReshapeObjId by remember { mutableStateOf<String?>(null) }
     var activeReshapeIsRailB by remember { mutableStateOf(false) }
     var activeReshapeNodeIdx by remember { mutableStateOf(-1) }
@@ -386,8 +410,22 @@ fun EmbroideryCanvasViewport(
         if (!state.slowRedraw.active) null
         else computeSlowRedrawFrameInfo(doc.objects, state.slowRedraw.currentStitchIndex, doc.trimOnColorChange)
     }
+    val pathCache = remember { HashMap<String, Pair<EmbroideryObject, StitchRenderPaths>>() }
     val cachedPaths = remember(doc.objects) {
-        doc.objects.associate { obj -> obj.id to buildRenderPaths(obj) }
+        val currentIds = HashSet<String>(doc.objects.size * 2)
+        val out = HashMap<String, StitchRenderPaths>(doc.objects.size * 2)
+        for (obj in doc.objects) {
+            currentIds.add(obj.id)
+            val prev = pathCache[obj.id]
+            val built = if (prev != null && prev.first === obj) {
+                prev.second
+            } else {
+                buildRenderPaths(obj).also { pathCache[obj.id] = obj to it }
+            }
+            out[obj.id] = built
+        }
+        pathCache.keys.retainAll(currentIds)
+        out
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -416,7 +454,7 @@ fun EmbroideryCanvasViewport(
                     widthPx = canvasSize.width.toFloat(),
                     panXMm = livePanMm.x,
                     pxPerMm = pxPerMm,
-                    cursorXMm = state.cursorMm.x,
+                    cursorXMm = liveCursorMm.x,
                     textMeasurer = textMeasurer,
                     modifier = Modifier
                         .weight(1f)
@@ -432,7 +470,7 @@ fun EmbroideryCanvasViewport(
                     heightPx = canvasSize.height.toFloat(),
                     panYMm = livePanMm.y,
                     pxPerMm = pxPerMm,
-                    cursorYMm = state.cursorMm.y,
+                    cursorYMm = liveCursorMm.y,
                     textMeasurer = textMeasurer,
                     modifier = Modifier
                         .width(22.dp)
@@ -473,7 +511,7 @@ fun EmbroideryCanvasViewport(
                                 val isPanTool = s.editLocked || (s.activeTool == ToolMode.PAN_MEASURE && !panToolMeasureMode)
                                 if (isPinch || isPanTool) {
                                     val safeZoomFactor = if (zoomChange.isFinite() && zoomChange > 0f) zoomChange else 1f
-                                    val newZoom = (oldZoom * safeZoomFactor).coerceIn(0.05f, 18.0f)
+                                    val newZoom = (oldZoom * safeZoomFactor).coerceIn(0.05f, 20.0f)
                                     val newScale = (base * newZoom).coerceAtLeast(0.05f)
                                     val oldCx = sz.width * 0.5f + oldPan.x * oldScale
                                     val oldCy = sz.height * 0.5f + oldPan.y * oldScale
@@ -498,7 +536,7 @@ fun EmbroideryCanvasViewport(
                                     val curDoc = latestDoc
                                     val scale = latestPxPerMm.coerceAtLeast(0.05f)
                                     val mm = pxToMm(offset)
-                                    onCursorMove(mm)
+                                    emitCursorThrottled(mm, force = true)
                                     if (s.editLocked) {
                                         if (s.activeTool == ToolMode.ZOOM) {
                                             onZoomBox(
@@ -554,12 +592,25 @@ fun EmbroideryCanvasViewport(
                                         ToolMode.REMOVE_TRIM -> {
                                             onTrimCanvasTap(mm, false)
                                         }
+                                        ToolMode.MANUAL_CONTOUR -> {
+                                            val pts = s.manualContourPoints
+                                            val startSnapTol = (18f / scale).coerceAtLeast(3.5f)
+                                            if (pts.size >= 3 && hypot(mm.x - pts.first().x, mm.y - pts.first().y) <= startSnapTol) {
+                                                onFinishManualContour(null, false)
+                                            } else {
+                                                onAddManualContourPoint(mm)
+                                            }
+                                        }
                                         else -> Unit
                                     }
                                 },
                                 onDoubleTap = {
                                     val s = latestState
-                                    if (!s.editLocked && s.activeTool in listOf(
+                                    if (!s.editLocked && s.activeTool == ToolMode.MANUAL_CONTOUR) {
+                                        if (s.manualContourPoints.size >= 3) {
+                                            onFinishManualContour(null, false)
+                                        }
+                                    } else if (!s.editLocked && s.activeTool in listOf(
                                             ToolMode.COMPLEX_FILL,
                                             ToolMode.INPUT_A,
                                             ToolMode.RUN_LINE,
@@ -579,7 +630,7 @@ fun EmbroideryCanvasViewport(
                                     val curDoc = latestDoc
                                     val scale = latestPxPerMm.coerceAtLeast(0.05f)
                                     val mm = pxToMm(startOffset)
-                                    onCursorMove(mm)
+                                    emitCursorThrottled(mm, force = true)
                                     dragLastMm = mm
                                     if (s.editLocked) {
                                         dragMode = when {
@@ -607,6 +658,10 @@ fun EmbroideryCanvasViewport(
                                             dragMode = DragMode.SELECT_STRUCTURE_BOX
                                             structBoxStartMm = mm
                                             structBoxEndMm = mm
+                                        }
+                                        ToolMode.MANUAL_CONTOUR -> {
+                                            dragMode = DragMode.DRAW_MANUAL_CONTOUR
+                                            freehandContourPts = listOf(mm)
                                         }
                                         ToolMode.SELECT_PART -> {
                                             val sel = s.selectedObject
@@ -717,7 +772,7 @@ fun EmbroideryCanvasViewport(
                                     change.consume()
                                     val s = latestState
                                     val mm = pxToMm(change.position)
-                                    onCursorMove(mm)
+                                    emitCursorThrottled(mm, force = false)
                                     val dx = mm.x - dragLastMm.x
                                     val dy = mm.y - dragLastMm.y
                                     dragLastMm = mm
@@ -766,6 +821,14 @@ fun EmbroideryCanvasViewport(
                                         DragMode.SELECT_STRUCTURE_BOX -> {
                                             structBoxEndMm = mm
                                         }
+                                        DragMode.DRAW_MANUAL_CONTOUR -> {
+                                            val last = freehandContourPts.lastOrNull()
+                                            val scale = latestPxPerMm.coerceAtLeast(0.05f)
+                                            val minStepMm = (2.8f / scale).coerceIn(0.6f, 2.2f)
+                                            if (last == null || (freehandContourPts.size < 800 && hypot(mm.x - last.x, mm.y - last.y) >= minStepMm)) {
+                                                freehandContourPts = freehandContourPts + mm
+                                            }
+                                        }
                                         DragMode.MEASURE -> {
                                             onMeasureSegment(s.measureStart, mm)
                                         }
@@ -773,6 +836,7 @@ fun EmbroideryCanvasViewport(
                                     }
                                 },
                                 onDragEnd = {
+                                    emitCursorThrottled(dragLastMm, force = true)
                                     val s = latestState
                                     if (dragMode == DragMode.DRAW_PRIMITIVE) {
                                         val st = primitiveStartMm
@@ -812,6 +876,12 @@ fun EmbroideryCanvasViewport(
                                         }
                                         structBoxStartMm = null
                                         structBoxEndMm = null
+                                    } else if (dragMode == DragMode.DRAW_MANUAL_CONTOUR) {
+                                        val pts = freehandContourPts
+                                        freehandContourPts = emptyList()
+                                        if (pts.size >= 3) {
+                                            onFinishManualContour(pts, true)
+                                        }
                                     }
                                     dragMode = DragMode.NONE
                                 },
@@ -824,6 +894,7 @@ fun EmbroideryCanvasViewport(
                                     partBoxEndMm = null
                                     structBoxStartMm = null
                                     structBoxEndMm = null
+                                    freehandContourPts = emptyList()
                                     dragMode = DragMode.NONE
                                 }
                             )
@@ -872,14 +943,21 @@ fun EmbroideryCanvasViewport(
                     val showDirectionArrows = !isGestureStreaming && (clearPathsActive || (autoZoomClarity && liveZoom >= 2.5f))
                     val showSeqBadges = clearPathsActive && !isGestureStreaming && doc.objects.size <= 40
 
+                    val isFastCanvasAction = isGestureStreaming ||
+                        dragMode == DragMode.MOVE ||
+                        dragMode == DragMode.SCALE_BR ||
+                        dragMode == DragMode.ROTATE
+
                     if (state.slowRedraw.active) {
                         drawSlowRedrawStitches(
                             objects = doc.objects,
+                            cachedPaths = cachedPaths,
                             colorMap = colorMap,
                             limitIndex = state.slowRedraw.currentStitchIndex,
                             trueView = effectiveTrueView,
                             arabicUi = state.arabicUi,
                             trimOnColorChange = doc.trimOnColorChange,
+                            liveZoom = liveZoom,
                             textMeasurer = textMeasurer,
                             pxPerMm = pxPerMm,
                             originX = cx,
@@ -903,7 +981,7 @@ fun EmbroideryCanvasViewport(
                                 paths = cachedPaths[obj.id],
                                 color = threadColor,
                                 trueView = effectiveTrueView,
-                                fastGesture = isGestureStreaming,
+                                fastGesture = isFastCanvasAction,
                                 fabricIsDark = fabricIsDark,
                                 showNeedlePoints = effectiveNeedlePoints,
                                 showConnectors = effectiveConnectors,
@@ -1008,6 +1086,16 @@ fun EmbroideryCanvasViewport(
                         )
                     }
 
+                    // 5c. Active Manual Contour Tracing Overlay (freehand finger drag OR polygon tap nodes)
+                    val activeManualDraft = if (freehandContourPts.isNotEmpty()) freehandContourPts else state.manualContourPoints
+                    if (activeManualDraft.isNotEmpty() && !state.slowRedraw.active) {
+                        drawManualContourDraftOverlay(
+                            points = activeManualDraft,
+                            isFreehand = freehandContourPts.isNotEmpty(),
+                            mmToPx = ::mmToPx
+                        )
+                    }
+
                     // 6. Active Digitizing Draft Preview
                     if (state.draftPoints.isNotEmpty() || state.draftColumnPairs.isNotEmpty() || state.pendingLeftPoint != null) {
                         drawDraftOverlay(state, ::mmToPx)
@@ -1026,16 +1114,13 @@ fun EmbroideryCanvasViewport(
                     if (zs != null && ze != null) {
                         val ztl = mmToPx(PointMm(min(zs.x, ze.x), min(zs.y, ze.y)))
                         val zbr = mmToPx(PointMm(max(zs.x, ze.x), max(zs.y, ze.y)))
-                        drawRect(
-                            color = Color(0xFF06B6D4).copy(alpha = 0.14f),
-                            topLeft = ztl,
-                            size = Size(zbr.x - ztl.x, zbr.y - ztl.y)
-                        )
-                        drawRect(
-                            color = Color(0xFF06B6D4),
-                            topLeft = ztl,
-                            size = Size(zbr.x - ztl.x, zbr.y - ztl.y),
-                            style = Stroke(width = 2.0f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f)))
+                        drawClippedMarqueeRect(
+                            tl = ztl,
+                            br = zbr,
+                            fillColor = Color(0xFF06B6D4).copy(alpha = 0.14f),
+                            strokeColor = Color(0xFF06B6D4),
+                            strokeWidth = 2.0f,
+                            dash = floatArrayOf(8f, 5f)
                         )
                     }
 
@@ -1045,16 +1130,13 @@ fun EmbroideryCanvasViewport(
                     if (pbs != null && pbe != null) {
                         val ptl = mmToPx(PointMm(min(pbs.x, pbe.x), min(pbs.y, pbe.y)))
                         val pbr = mmToPx(PointMm(max(pbs.x, pbe.x), max(pbs.y, pbe.y)))
-                        drawRect(
-                            color = StudioAmber.copy(alpha = 0.18f),
-                            topLeft = ptl,
-                            size = Size(pbr.x - ptl.x, pbr.y - ptl.y)
-                        )
-                        drawRect(
-                            color = StudioAmber,
-                            topLeft = ptl,
-                            size = Size(pbr.x - ptl.x, pbr.y - ptl.y),
-                            style = Stroke(width = 2.4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 5f)))
+                        drawClippedMarqueeRect(
+                            tl = ptl,
+                            br = pbr,
+                            fillColor = StudioAmber.copy(alpha = 0.18f),
+                            strokeColor = StudioAmber,
+                            strokeWidth = 2.4f,
+                            dash = floatArrayOf(10f, 5f)
                         )
                     }
 
@@ -1064,16 +1146,13 @@ fun EmbroideryCanvasViewport(
                     if (sbs != null && sbe != null) {
                         val stl = mmToPx(PointMm(min(sbs.x, sbe.x), min(sbs.y, sbe.y)))
                         val sbr = mmToPx(PointMm(max(sbs.x, sbe.x), max(sbs.y, sbe.y)))
-                        drawRect(
-                            color = StudioCobalt.copy(alpha = 0.14f),
-                            topLeft = stl,
-                            size = Size(sbr.x - stl.x, sbr.y - stl.y)
-                        )
-                        drawRect(
-                            color = StudioCobalt,
-                            topLeft = stl,
-                            size = Size(sbr.x - stl.x, sbr.y - stl.y),
-                            style = Stroke(width = 2.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 5f)))
+                        drawClippedMarqueeRect(
+                            tl = stl,
+                            br = sbr,
+                            fillColor = StudioCobalt.copy(alpha = 0.14f),
+                            strokeColor = StudioCobalt,
+                            strokeWidth = 2.6f,
+                            dash = floatArrayOf(10f, 5f)
                         )
                     }
 
@@ -1504,6 +1583,79 @@ fun EmbroideryCanvasViewport(
                             }
                         }
                     }
+                } else if (state.activeTool == ToolMode.MANUAL_CONTOUR && state.manualContourPoints.isNotEmpty() && !state.slowRedraw.active) {
+                    val ar = state.arabicUi
+                    val ptsCount = state.manualContourPoints.size
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .widthIn(max = 520.dp)
+                            .testTag("manual_contour_draft_bar"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 8.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (ar) {
+                                    "$ptsCount نقاط • اسحب بإصبعك أو اضغط لإغلاق الكونتور"
+                                } else {
+                                    "$ptsCount pts • Tap start or Close Contour"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF38BDF8)
+                            )
+                            FilledTonalButton(
+                                onClick = onUndoManualContourPoint,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("manual_contour_undo_btn")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Undo,
+                                    contentDescription = if (ar) "تراجع نقطة" else "Undo point",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = onClearManualContourDraft,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("manual_contour_clear_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = if (ar) "مسح المسار" else "Clear contour",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Button(
+                                onClick = { onFinishManualContour(null, false) },
+                                enabled = ptsCount >= 3,
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("finish_manual_contour_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = if (ar) "تطبيق الكونتور" else "Close Contour",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "تطبيق الكونتور" else "Close Contour", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                 } else if (state.activeInnerSelection != null && !state.slowRedraw.active) {
                     val ar = state.arabicUi
                     val inner = state.activeInnerSelection
@@ -1511,7 +1663,7 @@ fun EmbroideryCanvasViewport(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(horizontal = 8.dp, vertical = 8.dp)
-                            .widthIn(max = 520.dp)
+                            .widthIn(max = 560.dp)
                             .testTag("auto_inner_floating_bar"),
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
@@ -1532,7 +1684,10 @@ fun EmbroideryCanvasViewport(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = if (ar) {
+                                    text = if (inner.isManualContour) {
+                                        if (ar) "كونتور يدوي: ${inner.selectedStitchCount} غرزة"
+                                        else "Manual Contour: ${inner.selectedStitchCount} st"
+                                    } else if (ar) {
                                         if (inner.customInsetMm == null) {
                                             "محيط حواف الرسمة: ${inner.selectedStitchCount} غرزة"
                                         } else {
@@ -1560,7 +1715,7 @@ fun EmbroideryCanvasViewport(
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
-                                        contentDescription = if (ar) "إغلاق التحديد الداخلي" else "Dismiss inner selection",
+                                        contentDescription = if (ar) "إغلاق التحديد" else "Dismiss selection",
                                         modifier = Modifier.size(14.dp)
                                     )
                                 }
@@ -1571,64 +1726,157 @@ fun EmbroideryCanvasViewport(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                val insetPresets: List<Pair<String, Float?>> = listOf(
-                                    (if (ar) "محيط الحواف" else "Edge Contour") to null,
-                                    "2mm" to 2.0f,
-                                    "4mm" to 4.0f,
-                                    "6mm" to 6.0f,
-                                    "10mm" to 10.0f
-                                )
-                                for ((label, valMm) in insetPresets) {
-                                    val selectedChip = state.autoInnerInsetMm == valMm
+                                if (inner.isManualContour) {
                                     FilledTonalButton(
-                                        onClick = { onSetAutoInnerInsetMm(valMm) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        colors = ButtonDefaults.filledTonalButtonColors(
-                                            containerColor = if (selectedChip) Color(0xFF0891B2) else MaterialTheme.colorScheme.surfaceVariant,
-                                            contentColor = if (selectedChip) Color.White else MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        modifier = Modifier.height(30.dp)
+                                        onClick = onStartNewManualContour,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("redraw_manual_contour_btn")
                                     ) {
-                                        Text(label, style = MaterialTheme.typography.labelSmall)
+                                        Text(if (ar) "رسم جديد" else "Redraw", style = MaterialTheme.typography.labelSmall)
                                     }
-                                }
 
-                                Button(
-                                    onClick = { onConvertContourToBorder(false) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
-                                    modifier = Modifier
-                                        .height(30.dp)
-                                        .testTag("contour_to_border_btn")
-                                ) {
-                                    Text(if (ar) "تحويل لبرواز" else "To Border", style = MaterialTheme.typography.labelSmall)
-                                }
+                                    Button(
+                                        onClick = onIsolateInnerSelection,
+                                        enabled = inner.selectedStitchCount > 0,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("isolate_inner_part_btn")
+                                    ) {
+                                        Text(if (ar) "عزل / فصل" else "Isolate", style = MaterialTheme.typography.labelSmall)
+                                    }
 
-                                Button(
-                                    onClick = onIsolateInnerSelection,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
-                                    modifier = Modifier
-                                        .height(30.dp)
-                                        .testTag("isolate_inner_part_btn")
-                                ) {
-                                    Text(if (ar) "فصل الداخلي" else "Isolate", style = MaterialTheme.typography.labelSmall)
-                                }
+                                    Button(
+                                        onClick = { onConvertContourToBorder(false) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("contour_to_border_btn")
+                                    ) {
+                                        Text(if (ar) "برواز رن" else "Run Border", style = MaterialTheme.typography.labelSmall)
+                                    }
 
-                                Button(
-                                    onClick = onDeleteInnerStitches,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
-                                    modifier = Modifier
-                                        .height(30.dp)
-                                        .testTag("delete_inner_stitches_btn")
-                                ) {
-                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(if (ar) "حذف" else "Delete", style = MaterialTheme.typography.labelSmall)
+                                    Button(
+                                        onClick = { onConvertContourToBorder(true) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("contour_to_satin_border_btn")
+                                    ) {
+                                        Text(if (ar) "برواز ساتان" else "Satin Border", style = MaterialTheme.typography.labelSmall)
+                                    }
+
+                                    Button(
+                                        onClick = onConvertContourToFill,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioSelectGreen),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("contour_to_fill_btn")
+                                    ) {
+                                        Text(if (ar) "تعبئة" else "Fill", style = MaterialTheme.typography.labelSmall)
+                                    }
+
+                                    Button(
+                                        onClick = onDeleteInnerStitches,
+                                        enabled = inner.selectedStitchCount > 0,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("delete_inner_stitches_btn")
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (ar) "حذف" else "Delete", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                } else {
+                                    val insetPresets: List<Pair<String, Float?>> = listOf(
+                                        (if (ar) "محيط الحواف" else "Edge Contour") to null,
+                                        "2mm" to 2.0f,
+                                        "4mm" to 4.0f,
+                                        "6mm" to 6.0f,
+                                        "10mm" to 10.0f
+                                    )
+                                    for ((label, valMm) in insetPresets) {
+                                        val selectedChip = state.autoInnerInsetMm == valMm
+                                        FilledTonalButton(
+                                            onClick = { onSetAutoInnerInsetMm(valMm) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = if (selectedChip) Color(0xFF0891B2) else MaterialTheme.colorScheme.surfaceVariant,
+                                                contentColor = if (selectedChip) Color.White else MaterialTheme.colorScheme.onSurface
+                                            ),
+                                            modifier = Modifier.height(30.dp)
+                                        ) {
+                                            Text(label, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+
+                                    Button(
+                                        onClick = { onConvertContourToBorder(false) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("contour_to_border_btn")
+                                    ) {
+                                        Text(if (ar) "تحويل لبرواز" else "To Border", style = MaterialTheme.typography.labelSmall)
+                                    }
+
+                                    Button(
+                                        onClick = onIsolateInnerSelection,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("isolate_inner_part_btn")
+                                    ) {
+                                        Text(if (ar) "فصل الداخلي" else "Isolate", style = MaterialTheme.typography.labelSmall)
+                                    }
+
+                                    Button(
+                                        onClick = onDeleteInnerStitches,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .testTag("delete_inner_stitches_btn")
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (ar) "حذف" else "Delete", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }
+                    }
+                } else if (state.activeTool == ToolMode.MANUAL_CONTOUR && !state.slowRedraw.active) {
+                    val ar = state.arabicUi
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .testTag("manual_contour_hint_bar"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 6.dp
+                    ) {
+                        Text(
+                            text = if (ar) {
+                                "مرّر إصبعك أو اضغط نقاطاً لرسم الكونتور يدوياً"
+                            } else {
+                                "Trace with finger or tap points to draw manual contour"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF38BDF8),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
                     }
                 } else if (state.activeTool == ToolMode.SELECT_STRUCTURE) {
                     val ar = state.arabicUi
@@ -1735,18 +1983,73 @@ private fun DrawScope.drawFabricAndGrid(
     }
 }
 
+private fun DrawScope.drawClippedMarqueeRect(
+    tl: Offset,
+    br: Offset,
+    fillColor: Color,
+    strokeColor: Color,
+    strokeWidth: Float,
+    dash: FloatArray
+) {
+    val left = max(tl.x, -24f)
+    val top = max(tl.y, -24f)
+    val right = min(br.x, size.width + 24f)
+    val bottom = min(br.y, size.height + 24f)
+    if (right <= left || bottom <= top) return
+    val rectSize = Size(right - left, bottom - top)
+    drawRect(
+        color = fillColor,
+        topLeft = Offset(left, top),
+        size = rectSize
+    )
+    drawRect(
+        color = strokeColor,
+        topLeft = Offset(left, top),
+        size = rectSize,
+        style = Stroke(width = strokeWidth, pathEffect = PathEffect.dashPathEffect(dash))
+    )
+}
+
 private fun DrawScope.drawBackdrop(
     bitmap: Bitmap,
     opacity: Float,
     hoop: HoopSpec,
     mmToPx: (PointMm) -> Offset
 ) {
+    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
     val tl = mmToPx(PointMm(-hoop.widthMm * 0.42f, -hoop.heightMm * 0.42f))
     val br = mmToPx(PointMm(hoop.widthMm * 0.42f, hoop.heightMm * 0.42f))
+    val totalW = br.x - tl.x
+    val totalH = br.y - tl.y
+    if (!totalW.isFinite() || !totalH.isFinite() || totalW < 1f || totalH < 1f) return
+
+    val visLeft = max(tl.x, 0f)
+    val visTop = max(tl.y, 0f)
+    val visRight = min(br.x, size.width)
+    val visBottom = min(br.y, size.height)
+    if (visRight <= visLeft || visBottom <= visTop) return
+
+    val u0 = ((visLeft - tl.x) / totalW).coerceIn(0f, 1f)
+    val v0 = ((visTop - tl.y) / totalH).coerceIn(0f, 1f)
+    val u1 = ((visRight - tl.x) / totalW).coerceIn(0f, 1f)
+    val v1 = ((visBottom - tl.y) / totalH).coerceIn(0f, 1f)
+
+    val srcX = floor(u0 * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+    val srcY = floor(v0 * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+    val srcRight = ceil(u1 * bitmap.width).toInt().coerceIn(srcX + 1, bitmap.width)
+    val srcBottom = ceil(v1 * bitmap.height).toInt().coerceIn(srcY + 1, bitmap.height)
+
+    val dstLeft = tl.x + (srcX.toFloat() / bitmap.width) * totalW
+    val dstTop = tl.y + (srcY.toFloat() / bitmap.height) * totalH
+    val dstRight = tl.x + (srcRight.toFloat() / bitmap.width) * totalW
+    val dstBottom = tl.y + (srcBottom.toFloat() / bitmap.height) * totalH
+
     drawImage(
         image = bitmap.asImageBitmap(),
-        dstOffset = IntOffset(tl.x.roundToInt(), tl.y.roundToInt()),
-        dstSize = IntSize((br.x - tl.x).roundToInt().coerceAtLeast(1), (br.y - tl.y).roundToInt().coerceAtLeast(1)),
+        srcOffset = IntOffset(srcX, srcY),
+        srcSize = IntSize((srcRight - srcX).coerceAtLeast(1), (srcBottom - srcY).coerceAtLeast(1)),
+        dstOffset = IntOffset(dstLeft.roundToInt(), dstTop.roundToInt()),
+        dstSize = IntSize((dstRight - dstLeft).roundToInt().coerceAtLeast(1), (dstBottom - dstTop).roundToInt().coerceAtLeast(1)),
         alpha = opacity
     )
 }
@@ -1770,7 +2073,7 @@ private fun DrawScope.drawHoop(
     ) return
     if (tl.x < -24f && br.x > size.width + 24f && tl.y < -24f && br.y > size.height + 24f) return
 
-    val useDash = w <= 4200f && h <= 4200f
+    val useDash = w <= 2800f && h <= 2800f
     val innerStroke = if (useDash) {
         Stroke(width = 1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f)))
     } else {
@@ -1778,7 +2081,7 @@ private fun DrawScope.drawHoop(
     }
 
     if (hoop.isRound) {
-        if (w <= 6000f && h <= 6000f) {
+        if (w <= 3200f && h <= 3200f) {
             drawOval(
                 color = Color(0xFF475569).copy(alpha = 0.7f),
                 topLeft = Offset(tl.x - rimPad, tl.y - rimPad),
@@ -1793,7 +2096,7 @@ private fun DrawScope.drawHoop(
             )
         }
     } else {
-        if (w <= 6000f && h <= 6000f) {
+        if (w <= 3200f && h <= 3200f) {
             val outerCorner = (14f * pxPerMm).coerceAtMost(min(w, h) * 0.25f)
             val innerCorner = (10f * pxPerMm).coerceAtMost(min(w, h) * 0.22f)
             drawRoundRect(
@@ -1865,7 +2168,8 @@ private fun DrawScope.drawEmbroideryObjectCached(
     pxPerMm: Float,
     originX: Float,
     originY: Float,
-    mmToPx: (PointMm) -> Offset
+    mmToPx: (PointMm) -> Offset,
+    maxStitchCount: Int = Int.MAX_VALUE
 ) {
     if (!pxPerMm.isFinite() || pxPerMm <= 0.01f) return
     val padPx = 32f
@@ -1886,7 +2190,8 @@ private fun DrawScope.drawEmbroideryObjectCached(
     }
 
     val stitches = obj.cachedStitches
-    if (stitches.size >= 2) {
+    val stitchLimit = min(stitches.size, maxStitchCount)
+    if (stitchLimit >= 2) {
         val isChenille = obj.params.stitchType == StitchType.CHENILLE_MOSS || obj.params.stitchType == StitchType.CHENILLE_CHAIN
         val baseThreadMm = when (obj.params.stitchType) {
             StitchType.CHENILLE_MOSS -> 0.68f
@@ -1909,7 +2214,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
             val clippedJumps = if (showConnectors) ArrayList<Pair<Offset, Offset>>(64) else null
             var lastEndX = Float.NaN
             var lastEndY = Float.NaN
-            for (i in 0 until stitches.size - 1) {
+            for (i in 0 until stitchLimit - 1) {
                 val a = stitches[i]
                 val b = stitches[i + 1]
                 val segMinX = min(a.x, b.x)
@@ -2111,6 +2416,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
         if (showDirectionArrows) {
             drawPathDirectionArrows(
                 stitches = stitches,
+                maxCount = stitchLimit,
                 color = color,
                 fabricIsDark = fabricIsDark,
                 minVisMmX = minVisMmX,
@@ -2125,7 +2431,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
             val outerDia = if (liveZoom >= 5f) 4.8f else 3.6f
             val innerDia = if (liveZoom >= 5f) 2.5f else 1.9f
             val visiblePts = ArrayList<Offset>(256)
-            for (idx in stitches.indices) {
+            for (idx in 0 until stitchLimit) {
                 val s = stitches[idx]
                 if (s.x < minVisMmX || s.x > maxVisMmX || s.y < minVisMmY || s.y > maxVisMmY) continue
                 visiblePts.add(Offset(originX + s.x * pxPerMm, originY + s.y * pxPerMm))
@@ -2217,6 +2523,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
 
 private fun DrawScope.drawPathDirectionArrows(
     stitches: List<StitchPoint>,
+    maxCount: Int,
     color: Color,
     fabricIsDark: Boolean,
     minVisMmX: Float,
@@ -2225,9 +2532,10 @@ private fun DrawScope.drawPathDirectionArrows(
     maxVisMmY: Float,
     mmToPx: (PointMm) -> Offset
 ) {
-    if (stitches.size < 4) return
+    val limit = min(stitches.size, maxCount)
+    if (limit < 4) return
     val visibleIndices = ArrayList<Int>(24)
-    for (i in 0 until stitches.size - 1) {
+    for (i in 0 until limit - 1) {
         val a = stitches[i]
         val b = stitches[i + 1]
         if (b.kind == StitchKind.JUMP || b.kind == StitchKind.TRIM) continue
@@ -2284,12 +2592,21 @@ private fun DrawScope.drawStitchList(
     val threadThickness = (0.36f * pxPerMm).coerceIn(1.2f, 5.5f)
     val shadowColor = Color.Black.copy(alpha = 0.28f)
     val highlightColor = lerp(color, Color.White, 0.42f)
+    val visMinX = -40f
+    val visMaxX = size.width + 40f
+    val visMinY = -40f
+    val visMaxY = size.height + 40f
+    val jumpDash = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
 
     for (i in 0 until stitches.size - 1) {
         val a = stitches[i]
         val b = stitches[i + 1]
-        val pa = mmToPx(PointMm(a.x, a.y))
-        val pb = mmToPx(PointMm(b.x, b.y))
+        val rawPa = mmToPx(PointMm(a.x, a.y))
+        val rawPb = mmToPx(PointMm(b.x, b.y))
+        val clipped = clipSegmentToRectMm(rawPa.x, rawPa.y, rawPb.x, rawPb.y, visMinX, visMaxX, visMinY, visMaxY)
+            ?: continue
+        val pa = Offset(clipped[0], clipped[1])
+        val pb = Offset(clipped[2], clipped[3])
 
         if (b.kind == StitchKind.JUMP || b.kind == StitchKind.TRIM) {
             if (showConnectors) {
@@ -2298,7 +2615,7 @@ private fun DrawScope.drawStitchList(
                     start = pa,
                     end = pb,
                     strokeWidth = 1.1f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+                    pathEffect = jumpDash
                 )
             }
             continue
@@ -2341,9 +2658,9 @@ private fun DrawScope.drawStitchList(
             )
         }
 
-        if (showNeedlePoints) {
-            drawCircle(color = Color.Black, radius = 1.8f, center = pa)
-            drawCircle(color = Color.White, radius = 1.0f, center = pa)
+        if (showNeedlePoints && rawPa.x in visMinX..visMaxX && rawPa.y in visMinY..visMaxY) {
+            drawCircle(color = Color.Black, radius = 1.8f, center = rawPa)
+            drawCircle(color = Color.White, radius = 1.0f, center = rawPa)
         }
     }
 }
@@ -2448,11 +2765,13 @@ private fun DrawScope.drawTrimScissorsBadge(
 
 private fun DrawScope.drawSlowRedrawStitches(
     objects: List<EmbroideryObject>,
+    cachedPaths: Map<String, StitchRenderPaths>,
     colorMap: Map<Int, Color>,
     limitIndex: Int,
     trueView: Boolean,
     arabicUi: Boolean,
     trimOnColorChange: Boolean = true,
+    liveZoom: Float = 1.0f,
     textMeasurer: TextMeasurer,
     pxPerMm: Float,
     originX: Float,
@@ -2464,6 +2783,11 @@ private fun DrawScope.drawSlowRedrawStitches(
     var activeNeedleMm: PointMm? = null
     var prevObj: EmbroideryObject? = null
     var prevExitMm: PointMm? = null
+    val visMinX = -48f
+    val visMaxX = size.width + 48f
+    val visMinY = -48f
+    val visMaxY = size.height + 48f
+    val deepClipMode = liveZoom >= 2.0f || pxPerMm >= 6.5f
 
     for (obj in objects) {
         if (!obj.visible) continue
@@ -2473,7 +2797,6 @@ private fun DrawScope.drawSlowRedrawStitches(
 
         val color = colorMap[obj.colorIndex] ?: Color(0xFF1D4ED8)
         val sliceCount = min(stitches.size, limitIndex - consumed)
-        val sub = stitches.subList(0, sliceCount)
 
         // Show Scissors Trim & Jump Transfer arrow whenever switching colors with trim or crossing a trimmed boundary
         val pExit = prevExitMm
@@ -2489,30 +2812,35 @@ private fun DrawScope.drawSlowRedrawStitches(
                 val pEnd = mmToPx(firstPt)
                 val justCrossed = sliceCount in 1..6
                 if (jumpDist >= 0.4f) {
-                    drawLine(
-                        color = if (justCrossed) StudioAmber else Color(0xFF06B6D4).copy(alpha = 0.85f),
-                        start = pStart,
-                        end = pEnd,
-                        strokeWidth = if (justCrossed) 3.0f else 1.8f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
-                    )
-                    // Destination arrow
-                    val ang = atan2(pEnd.y - pStart.y, pEnd.x - pStart.x)
-                    val arrowLen = if (justCrossed) 12f else 8f
-                    drawLine(
-                        color = if (justCrossed) StudioAmber else Color(0xFF06B6D4),
-                        start = pEnd,
-                        end = Offset(pEnd.x - arrowLen * cos(ang - 0.5f), pEnd.y - arrowLen * sin(ang - 0.5f)),
-                        strokeWidth = 2.2f
-                    )
-                    drawLine(
-                        color = if (justCrossed) StudioAmber else Color(0xFF06B6D4),
-                        start = pEnd,
-                        end = Offset(pEnd.x - arrowLen * cos(ang + 0.5f), pEnd.y - arrowLen * sin(ang + 0.5f)),
-                        strokeWidth = 2.2f
-                    )
+                    val clippedJump = clipSegmentToRectMm(pStart.x, pStart.y, pEnd.x, pEnd.y, visMinX, visMaxX, visMinY, visMaxY)
+                    if (clippedJump != null) {
+                        drawLine(
+                            color = if (justCrossed) StudioAmber else Color(0xFF06B6D4).copy(alpha = 0.85f),
+                            start = Offset(clippedJump[0], clippedJump[1]),
+                            end = Offset(clippedJump[2], clippedJump[3]),
+                            strokeWidth = if (justCrossed) 3.0f else 1.8f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
+                        )
+                    }
+                    // Destination arrow (only when endpoint is inside viewport)
+                    if (pEnd.x in visMinX..visMaxX && pEnd.y in visMinY..visMaxY) {
+                        val ang = atan2(pEnd.y - pStart.y, pEnd.x - pStart.x)
+                        val arrowLen = if (justCrossed) 12f else 8f
+                        drawLine(
+                            color = if (justCrossed) StudioAmber else Color(0xFF06B6D4),
+                            start = pEnd,
+                            end = Offset(pEnd.x - arrowLen * cos(ang - 0.5f), pEnd.y - arrowLen * sin(ang - 0.5f)),
+                            strokeWidth = 2.2f
+                        )
+                        drawLine(
+                            color = if (justCrossed) StudioAmber else Color(0xFF06B6D4),
+                            start = pEnd,
+                            end = Offset(pEnd.x - arrowLen * cos(ang + 0.5f), pEnd.y - arrowLen * sin(ang + 0.5f)),
+                            strokeWidth = 2.2f
+                        )
+                    }
                 }
-                if (hasTrim) {
+                if (hasTrim && pStart.x in visMinX..visMaxX && pStart.y in visMinY..visMaxY) {
                     val label = when {
                         justCrossed && isColorSwitch -> if (arabicUi) "✂ مقص وتغيير لون" else "✂ Trim & Color"
                         justCrossed -> if (arabicUi) "✂ أخذ مقص وانتقال" else "✂ Trim & Move"
@@ -2523,10 +2851,14 @@ private fun DrawScope.drawSlowRedrawStitches(
             }
         }
 
-        val paths = buildRenderPaths(sub)
+        val pathsForSlice = when {
+            sliceCount == stitches.size -> cachedPaths[obj.id]
+            deepClipMode -> null
+            else -> buildRenderPaths(stitches.subList(0, sliceCount))
+        }
         drawEmbroideryObjectCached(
             obj = obj,
-            paths = paths,
+            paths = pathsForSlice,
             color = color,
             trueView = trueView,
             fastGesture = false,
@@ -2534,27 +2866,35 @@ private fun DrawScope.drawSlowRedrawStitches(
             showNeedlePoints = false,
             showConnectors = true,
             showOutlines = false,
+            liveZoom = liveZoom,
             pxPerMm = pxPerMm,
             originX = originX,
             originY = originY,
-            mmToPx = mmToPx
+            mmToPx = mmToPx,
+            maxStitchCount = sliceCount
         )
 
         // Internal explicit TRIM commands inside an object
-        for (i in sub.indices) {
-            if (sub[i].kind == StitchKind.TRIM) {
-                val trimPos = mmToPx(PointMm(sub[i].x, sub[i].y))
-                val nearHead = (sliceCount - i) <= 4
-                drawTrimScissorsBadge(
-                    pos = trimPos,
-                    label = if (nearHead) (if (arabicUi) "✂ مقص" else "✂ Trim") else null,
-                    highlighted = nearHead,
-                    textMeasurer = textMeasurer
-                )
+        var trimBadges = 0
+        for (i in 0 until sliceCount) {
+            if (stitches[i].kind == StitchKind.TRIM) {
+                val trimPos = mmToPx(PointMm(stitches[i].x, stitches[i].y))
+                if (trimPos.x in visMinX..visMaxX && trimPos.y in visMinY..visMaxY) {
+                    val nearHead = (sliceCount - i) <= 4
+                    drawTrimScissorsBadge(
+                        pos = trimPos,
+                        label = if (nearHead) (if (arabicUi) "✂ مقص" else "✂ Trim") else null,
+                        highlighted = nearHead,
+                        textMeasurer = textMeasurer
+                    )
+                    trimBadges++
+                    if (trimBadges >= 60) break
+                }
             }
         }
 
-        activeNeedleMm = PointMm(sub.last().x, sub.last().y)
+        val lastPt = stitches[sliceCount - 1]
+        activeNeedleMm = PointMm(lastPt.x, lastPt.y)
         prevExitMm = activeNeedleMm
         prevObj = obj
         consumed += stitches.size
@@ -2562,10 +2902,12 @@ private fun DrawScope.drawSlowRedrawStitches(
 
     if (activeNeedleMm != null) {
         val np = mmToPx(activeNeedleMm)
-        drawCircle(color = StudioHoopRed.copy(alpha = 0.25f), radius = 18f, center = np)
-        drawCircle(color = StudioHoopRed, radius = 10f, center = np, style = Stroke(width = 2.2f))
-        drawLine(StudioHoopRed, Offset(np.x - 16f, np.y), Offset(np.x + 16f, np.y), strokeWidth = 1.5f)
-        drawLine(StudioHoopRed, Offset(np.x, np.y - 16f), Offset(np.x, np.y + 16f), strokeWidth = 1.5f)
+        if (np.x in visMinX..visMaxX && np.y in visMinY..visMaxY) {
+            drawCircle(color = StudioHoopRed.copy(alpha = 0.25f), radius = 18f, center = np)
+            drawCircle(color = StudioHoopRed, radius = 10f, center = np, style = Stroke(width = 2.2f))
+            drawLine(StudioHoopRed, Offset(np.x - 16f, np.y), Offset(np.x + 16f, np.y), strokeWidth = 1.5f)
+            drawLine(StudioHoopRed, Offset(np.x, np.y - 16f), Offset(np.x, np.y + 16f), strokeWidth = 1.5f)
+        }
     }
 }
 
@@ -2616,39 +2958,47 @@ private fun DrawScope.drawLeadInJumpConnector(
         )
     }
 
-    // Entry arrowhead entering the first stitch
-    val ux = dx / lenPx
-    val uy = dy / lenPx
-    val nx = -uy
-    val ny = ux
-    val tip = Offset(pEnd.x - ux * 2f, pEnd.y - uy * 2f)
-    val w1 = Offset(tip.x - ux * 11f + nx * 6.5f, tip.y - uy * 11f + ny * 6.5f)
-    val w2 = Offset(tip.x - ux * 11f - nx * 6.5f, tip.y - uy * 11f - ny * 6.5f)
-    drawLine(jumpColor, w1, tip, strokeWidth = 2.6f, cap = StrokeCap.Round)
-    drawLine(jumpColor, w2, tip, strokeWidth = 2.6f, cap = StrokeCap.Round)
-    drawCircle(color = jumpColor, radius = 4.5f, center = pEnd)
+    // Entry arrowhead entering the first stitch (only when endpoint is inside viewport)
+    if (pEnd.x in -48f..(size.width + 48f) && pEnd.y in -48f..(size.height + 48f)) {
+        val ux = dx / lenPx
+        val uy = dy / lenPx
+        val nx = -uy
+        val ny = ux
+        val tip = Offset(pEnd.x - ux * 2f, pEnd.y - uy * 2f)
+        val w1 = Offset(tip.x - ux * 11f + nx * 6.5f, tip.y - uy * 11f + ny * 6.5f)
+        val w2 = Offset(tip.x - ux * 11f - nx * 6.5f, tip.y - uy * 11f - ny * 6.5f)
+        drawLine(jumpColor, w1, tip, strokeWidth = 2.6f, cap = StrokeCap.Round)
+        drawLine(jumpColor, w2, tip, strokeWidth = 2.6f, cap = StrokeCap.Round)
+        drawCircle(color = jumpColor, radius = 4.5f, center = pEnd)
+    }
 
-    // Distance pill label in cm & mm
+    // Distance pill label in cm & mm (positioned inside clipped segment if visible)
     val cmVal = distMm / 10f
     val label = if (arabicUi) {
         "جامب بداية %.1f سم (%d مم)".format(cmVal, distMm.roundToInt())
     } else {
         "Lead Jump %.1f cm (%d mm)".format(cmVal, distMm.roundToInt())
     }
-    val midX = (pStart.x + pEnd.x) * 0.5f + 8f
-    val midY = (pStart.y + pEnd.y) * 0.5f - 10f
-    drawRoundRect(
-        color = Color(0xFF0F172A).copy(alpha = 0.88f),
-        topLeft = Offset(midX - 4f, midY - 3f),
-        size = Size(if (arabicUi) 136f else 128f, 19f),
-        cornerRadius = CornerRadius(5f, 5f)
-    )
-    drawText(
-        textMeasurer = textMeasurer,
-        text = label,
-        topLeft = Offset(midX, midY - 1f),
-        style = TextStyle(color = Color(0xFF67E8F9), fontSize = 9.sp, fontFamily = JetBrainsMonoFontFamily)
-    )
+    val rawMidX = if (clippedLead != null) (clippedLead[0] + clippedLead[2]) * 0.5f + 8f else (pStart.x + pEnd.x) * 0.5f + 8f
+    val rawMidY = if (clippedLead != null) (clippedLead[1] + clippedLead[3]) * 0.5f - 10f else (pStart.y + pEnd.y) * 0.5f - 10f
+    val pillW = if (arabicUi) 136f else 128f
+    val pillH = 19f
+    if (rawMidX in -160f..(size.width + 40f) && rawMidY in -40f..(size.height + 40f)) {
+        val midX = rawMidX.coerceIn(4f, max(4f, size.width - pillW - 4f))
+        val midY = rawMidY.coerceIn(4f, max(4f, size.height - pillH - 4f))
+        drawRoundRect(
+            color = Color(0xFF0F172A).copy(alpha = 0.88f),
+            topLeft = Offset(midX - 4f, midY - 3f),
+            size = Size(pillW, pillH),
+            cornerRadius = CornerRadius(5f, 5f)
+        )
+        drawText(
+            textMeasurer = textMeasurer,
+            text = label,
+            topLeft = Offset(midX, midY - 1f),
+            style = TextStyle(color = Color(0xFF67E8F9), fontSize = 9.sp, fontFamily = JetBrainsMonoFontFamily)
+        )
+    }
 }
 
 private fun DrawScope.drawStartEndMarkers(
@@ -2658,9 +3008,14 @@ private fun DrawScope.drawStartEndMarkers(
     mmToPx: (PointMm) -> Offset,
     textMeasurer: TextMeasurer
 ) {
+    val visMinX = -48f
+    val visMaxX = size.width + 48f
+    val visMinY = -48f
+    val visMaxY = size.height + 48f
     val samePoint = startPt != null && endPt != null && hypot(startPt.x - endPt.x, startPt.y - endPt.y) < 0.25f
     if (samePoint) {
         val p = mmToPx(startPt)
+        if (p.x !in visMinX..visMaxX || p.y !in visMinY..visMaxY) return
         val r = 9f
         val diamond = Path().apply {
             moveTo(p.x, p.y - r)
@@ -2684,23 +3039,27 @@ private fun DrawScope.drawStartEndMarkers(
 
     if (startPt != null) {
         val p = mmToPx(startPt)
-        val r = 7.5f
-        val diamond = Path().apply {
-            moveTo(p.x, p.y - r)
-            lineTo(p.x + r, p.y)
-            lineTo(p.x, p.y + r)
-            lineTo(p.x - r, p.y)
-            close()
+        if (p.x in visMinX..visMaxX && p.y in visMinY..visMaxY) {
+            val r = 7.5f
+            val diamond = Path().apply {
+                moveTo(p.x, p.y - r)
+                lineTo(p.x + r, p.y)
+                lineTo(p.x, p.y + r)
+                lineTo(p.x - r, p.y)
+                close()
+            }
+            drawPath(diamond, StudioSelectGreen.copy(alpha = 0.25f))
+            drawPath(diamond, StudioSelectGreen, style = Stroke(width = 2.0f))
         }
-        drawPath(diamond, StudioSelectGreen.copy(alpha = 0.25f))
-        drawPath(diamond, StudioSelectGreen, style = Stroke(width = 2.0f))
     }
 
     if (endPt != null) {
         val p = mmToPx(endPt)
-        drawLine(StudioHoopRed, Offset(p.x - 7f, p.y), Offset(p.x + 7f, p.y), strokeWidth = 2.2f)
-        drawLine(StudioHoopRed, Offset(p.x, p.y - 7f), Offset(p.x, p.y + 7f), strokeWidth = 2.2f)
-        drawCircle(StudioHoopRed, radius = 4.5f, center = p, style = Stroke(width = 1.6f))
+        if (p.x in visMinX..visMaxX && p.y in visMinY..visMaxY) {
+            drawLine(StudioHoopRed, Offset(p.x - 7f, p.y), Offset(p.x + 7f, p.y), strokeWidth = 2.2f)
+            drawLine(StudioHoopRed, Offset(p.x, p.y - 7f), Offset(p.x, p.y + 7f), strokeWidth = 2.2f)
+            drawCircle(StudioHoopRed, radius = 4.5f, center = p, style = Stroke(width = 1.6f))
+        }
     }
 }
 
@@ -2826,8 +3185,8 @@ private fun DrawScope.drawAutoInnerSelectionOverlay(
         drawCircle(outerCyan, radius = 3.5f, center = mp)
     }
 
-    // 2. تمييز الغرز المحددة داخل الإزاحة (في وضع القص الداخلي فقط حتى يبرز محيط الحواف المضيء بوضوح)
-    if (inner.customInsetMm != null) {
+    // 2. تمييز الغرز المحددة داخل الإزاحة أو الكونتور اليدوي
+    if (inner.customInsetMm != null || inner.isManualContour) {
         val coords = inner.selectedPreviewPointsMm
         if (coords.size >= 2) {
             val pts = ArrayList<Offset>(min(coords.size / 2, 700))
@@ -2921,46 +3280,131 @@ private fun DrawScope.drawAutoInnerSelectionOverlay(
         }
     }
 
-    // شارة الإطار الخارجي + عدد الغرز والمقاس
-    val outerBadge = if (arabicUi) {
-        "الهيكل: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} مم • ${inner.selectedStitchCount} غرزة"
-    } else {
-        "Outer: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} mm • ${inner.selectedStitchCount} st"
-    }
-    val outerLayout = textMeasurer.measure(
-        text = outerBadge,
-        style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-    )
-    val oBadgeW = outerLayout.size.width + 12f
-    val oBadgeH = outerLayout.size.height + 6f
-    val oBadgeTop = (oTl.y - oBadgeH - 6f).coerceAtLeast(4f)
-    drawRoundRect(
-        color = Color(0xFF0F172A).copy(alpha = 0.90f),
-        topLeft = Offset(oTl.x, oBadgeTop),
-        size = Size(oBadgeW, oBadgeH),
-        cornerRadius = CornerRadius(6f, 6f)
-    )
-    drawText(outerLayout, topLeft = Offset(oTl.x + 6f, oBadgeTop + 3f))
+    // شارة الإطار الخارجي + عدد الغرز والمقاس (مقيدة بنطاق الشاشة)
+    if (!outerOutside) {
+        val outerBadge = if (arabicUi) {
+            "الهيكل: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} مم • ${inner.selectedStitchCount} غرزة"
+        } else {
+            "Outer: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} mm • ${inner.selectedStitchCount} st"
+        }
+        val outerLayout = textMeasurer.measure(
+            text = outerBadge,
+            style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        )
+        val oBadgeW = outerLayout.size.width + 12f
+        val oBadgeH = outerLayout.size.height + 6f
+        val oBadgeTop = (oTl.y - oBadgeH - 6f).coerceIn(4f, max(4f, size.height - oBadgeH - 4f))
+        val oBadgeLeft = oTl.x.coerceIn(4f, max(4f, size.width - oBadgeW - 4f))
+        drawRoundRect(
+            color = Color(0xFF0F172A).copy(alpha = 0.90f),
+            topLeft = Offset(oBadgeLeft, oBadgeTop),
+            size = Size(oBadgeW, oBadgeH),
+            cornerRadius = CornerRadius(6f, 6f)
+        )
+        drawText(outerLayout, topLeft = Offset(oBadgeLeft + 6f, oBadgeTop + 3f))
 
-    val innerBadge = if (inner.customInsetMm == null) {
-        if (arabicUi) "محيط الرسمة تلقائي (${contours.size})" else "Auto Contour (${contours.size})"
-    } else {
-        if (arabicUi) "داخلي -${"%.1f".format(inner.insetMm)} مم" else "Inner -${"%.1f".format(inner.insetMm)} mm"
+        val innerBadge = if (inner.isManualContour) {
+            if (arabicUi) "كونتور يدوي" else "Manual Contour"
+        } else if (inner.customInsetMm == null) {
+            if (arabicUi) "محيط الرسمة تلقائي (${contours.size})" else "Auto Contour (${contours.size})"
+        } else {
+            if (arabicUi) "داخلي -${"%.1f".format(inner.insetMm)} مم" else "Inner -${"%.1f".format(inner.insetMm)} mm"
+        }
+        val innerLayout = textMeasurer.measure(
+            text = innerBadge,
+            style = TextStyle(color = Color(0xFF0F172A), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        )
+        val iBadgeW = innerLayout.size.width + 12f
+        val iBadgeH = innerLayout.size.height + 6f
+        val iBadgeLeft = (oBr.x - iBadgeW).coerceIn(4f, max(4f, size.width - iBadgeW - 4f))
+        if (iBadgeLeft >= oBadgeLeft + oBadgeW + 4f) {
+            drawRoundRect(
+                color = outerCyan.copy(alpha = 0.94f),
+                topLeft = Offset(iBadgeLeft, oBadgeTop),
+                size = Size(iBadgeW, iBadgeH),
+                cornerRadius = CornerRadius(6f, 6f)
+            )
+            drawText(innerLayout, topLeft = Offset(iBadgeLeft + 6f, oBadgeTop + 3f))
+        }
     }
-    val innerLayout = textMeasurer.measure(
-        text = innerBadge,
-        style = TextStyle(color = Color(0xFF0F172A), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+}
+
+private fun DrawScope.drawManualContourDraftOverlay(
+    points: List<PointMm>,
+    isFreehand: Boolean,
+    mmToPx: (PointMm) -> Offset
+) {
+    if (points.isEmpty()) return
+    val visMinX = -48f
+    val visMaxX = size.width + 48f
+    val visMinY = -48f
+    val visMaxY = size.height + 48f
+    val tracePath = Path()
+    for (i in 0 until points.size - 1) {
+        val aPx = mmToPx(points[i])
+        val bPx = mmToPx(points[i + 1])
+        val clipped = clipSegmentToRectMm(aPx.x, aPx.y, bPx.x, bPx.y, visMinX, visMaxX, visMinY, visMaxY) ?: continue
+        tracePath.moveTo(clipped[0], clipped[1])
+        tracePath.lineTo(clipped[2], clipped[3])
+    }
+
+    drawPath(
+        path = tracePath,
+        color = Color(0xFF06B6D4).copy(alpha = 0.28f),
+        style = Stroke(width = 9.0f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     )
-    val iBadgeW = innerLayout.size.width + 12f
-    val iBadgeH = innerLayout.size.height + 6f
-    val iBadgeLeft = (oBr.x - iBadgeW).coerceAtLeast(oTl.x + oBadgeW + 6f)
-    drawRoundRect(
-        color = outerCyan.copy(alpha = 0.94f),
-        topLeft = Offset(iBadgeLeft, oBadgeTop),
-        size = Size(iBadgeW, iBadgeH),
-        cornerRadius = CornerRadius(6f, 6f)
+    drawPath(
+        path = tracePath,
+        color = Color(0xFF38BDF8),
+        style = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     )
-    drawText(innerLayout, topLeft = Offset(iBadgeLeft + 6f, oBadgeTop + 3f))
+    drawPath(
+        path = tracePath,
+        color = Color(0xFFE0F7FA),
+        style = Stroke(width = 1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+
+    if (points.size >= 3) {
+        val firstPx = mmToPx(points.first())
+        val lastPx = mmToPx(points.last())
+        val clippedClose = clipSegmentToRectMm(lastPx.x, lastPx.y, firstPx.x, firstPx.y, visMinX, visMaxX, visMinY, visMaxY)
+        if (clippedClose != null) {
+            drawLine(
+                color = StudioAmber.copy(alpha = 0.90f),
+                start = Offset(clippedClose[0], clippedClose[1]),
+                end = Offset(clippedClose[2], clippedClose[3]),
+                strokeWidth = 2.0f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
+            )
+        }
+    }
+
+    val startPx = mmToPx(points.first())
+    if (startPx.x in -32f..(size.width + 32f) && startPx.y in -32f..(size.height + 32f)) {
+        if (points.size >= 3) {
+            drawCircle(StudioSelectGreen.copy(alpha = 0.28f), radius = 13f, center = startPx)
+            drawCircle(StudioSelectGreen, radius = 9.5f, center = startPx, style = Stroke(width = 2.2f))
+        }
+        drawCircle(StudioSelectGreen, radius = 5.5f, center = startPx)
+        drawCircle(Color.White, radius = 2.4f, center = startPx)
+    }
+
+    if (!isFreehand) {
+        for (i in 1 until points.size) {
+            val ptPx = mmToPx(points[i])
+            if (ptPx.x !in -24f..(size.width + 24f) || ptPx.y !in -24f..(size.height + 24f)) continue
+            drawRect(
+                color = Color.Black,
+                topLeft = Offset(ptPx.x - 5.5f, ptPx.y - 5.5f),
+                size = Size(11f, 11f)
+            )
+            drawRect(
+                color = StudioAmber,
+                topLeft = Offset(ptPx.x - 4f, ptPx.y - 4f),
+                size = Size(8f, 8f)
+            )
+        }
+    }
 }
 
 private fun DrawScope.drawReshapeOverlay(
@@ -2968,6 +3412,10 @@ private fun DrawScope.drawReshapeOverlay(
     mmToPx: (PointMm) -> Offset,
     pxPerMm: Float
 ) {
+    val visMinX = -48f
+    val visMaxX = size.width + 48f
+    val visMinY = -48f
+    val visMaxY = size.height + 48f
     val nodes = when (val g = obj.geometry) {
         is ObjectGeometry.ClosedShape -> g.points
         is ObjectGeometry.OpenShape -> g.points
@@ -2975,12 +3423,20 @@ private fun DrawScope.drawReshapeOverlay(
         else -> emptyList()
     }
     if (nodes.size >= 2) {
+        val edgePath = Path()
         for (i in 0 until nodes.size - 1) {
-            drawLine(StudioCobalt, mmToPx(nodes[i]), mmToPx(nodes[i + 1]), strokeWidth = 1.4f)
+            val pa = mmToPx(nodes[i])
+            val pb = mmToPx(nodes[i + 1])
+            val clipped = clipSegmentToRectMm(pa.x, pa.y, pb.x, pb.y, visMinX, visMaxX, visMinY, visMaxY)
+                ?: continue
+            edgePath.moveTo(clipped[0], clipped[1])
+            edgePath.lineTo(clipped[2], clipped[3])
         }
+        drawPath(edgePath, StudioCobalt, style = Stroke(width = 1.4f))
     }
     for ((idx, n) in nodes.withIndex()) {
         val p = mmToPx(n)
+        if (p.x !in -24f..(size.width + 24f) || p.y !in -24f..(size.height + 24f)) continue
         drawRect(
             color = if (idx == 0) StudioSelectGreen else StudioReshapeYellow,
             topLeft = Offset(p.x - 6f, p.y - 6f),
@@ -3001,45 +3457,71 @@ private fun DrawScope.drawReshapeOverlay(
     val endMm = PointMm(b.centerX + cos(rad) * 16f, b.centerY + sin(rad) * 16f)
     val endPx = mmToPx(endMm)
     val oppPx = mmToPx(PointMm(b.centerX - cos(rad) * 16f, b.centerY - sin(rad) * 16f))
-    drawLine(StudioAngleOrange, oppPx, endPx, strokeWidth = 2.6f)
-    drawCircle(StudioAngleOrange, radius = 7f, center = endPx)
-    drawCircle(Color.White, radius = 3f, center = endPx)
-    drawCircle(StudioAngleOrange, radius = 4f, center = cPx)
+    val clippedAngle = clipSegmentToRectMm(oppPx.x, oppPx.y, endPx.x, endPx.y, visMinX, visMaxX, visMinY, visMaxY)
+    if (clippedAngle != null) {
+        drawLine(StudioAngleOrange, Offset(clippedAngle[0], clippedAngle[1]), Offset(clippedAngle[2], clippedAngle[3]), strokeWidth = 2.6f)
+    }
+    if (endPx.x in visMinX..visMaxX && endPx.y in visMinY..visMaxY) {
+        drawCircle(StudioAngleOrange, radius = 7f, center = endPx)
+        drawCircle(Color.White, radius = 3f, center = endPx)
+    }
+    if (cPx.x in visMinX..visMaxX && cPx.y in visMinY..visMaxY) {
+        drawCircle(StudioAngleOrange, radius = 4f, center = cPx)
+    }
 }
 
 private fun DrawScope.drawDraftOverlay(state: WilcomUiState, mmToPx: (PointMm) -> Offset) {
+    val visMinX = -48f
+    val visMaxX = size.width + 48f
+    val visMinY = -48f
+    val visMaxY = size.height + 48f
     if (state.activeTool == ToolMode.INPUT_A) {
         val pairs = state.draftColumnPairs
         for ((idx, pair) in pairs.withIndex()) {
             val pa = mmToPx(pair.first)
             val pb = mmToPx(pair.second)
-            drawLine(StudioAngleOrange, pa, pb, strokeWidth = 1.6f)
-            drawCircle(StudioCobalt, 6f, pa)
-            drawCircle(StudioSelectGreen, 6f, pb)
+            clipSegmentToRectMm(pa.x, pa.y, pb.x, pb.y, visMinX, visMaxX, visMinY, visMaxY)?.let {
+                drawLine(StudioAngleOrange, Offset(it[0], it[1]), Offset(it[2], it[3]), strokeWidth = 1.6f)
+            }
+            if (pa.x in visMinX..visMaxX && pa.y in visMinY..visMaxY) drawCircle(StudioCobalt, 6f, pa)
+            if (pb.x in visMinX..visMaxX && pb.y in visMinY..visMaxY) drawCircle(StudioSelectGreen, 6f, pb)
             if (idx > 0) {
-                drawLine(StudioCobalt, mmToPx(pairs[idx - 1].first), pa, strokeWidth = 1.6f)
-                drawLine(StudioSelectGreen, mmToPx(pairs[idx - 1].second), pb, strokeWidth = 1.6f)
+                val prevA = mmToPx(pairs[idx - 1].first)
+                val prevB = mmToPx(pairs[idx - 1].second)
+                clipSegmentToRectMm(prevA.x, prevA.y, pa.x, pa.y, visMinX, visMaxX, visMinY, visMaxY)?.let {
+                    drawLine(StudioCobalt, Offset(it[0], it[1]), Offset(it[2], it[3]), strokeWidth = 1.6f)
+                }
+                clipSegmentToRectMm(prevB.x, prevB.y, pb.x, pb.y, visMinX, visMaxX, visMinY, visMaxY)?.let {
+                    drawLine(StudioSelectGreen, Offset(it[0], it[1]), Offset(it[2], it[3]), strokeWidth = 1.6f)
+                }
             }
         }
         state.pendingLeftPoint?.let {
-            drawCircle(StudioAngleOrange, 7f, mmToPx(it))
+            val p = mmToPx(it)
+            if (p.x in visMinX..visMaxX && p.y in visMinY..visMaxY) drawCircle(StudioAngleOrange, 7f, p)
         }
     } else if (state.draftPoints.isNotEmpty()) {
         val pts = state.draftPoints.map(mmToPx)
         for (i in 0 until pts.size - 1) {
-            drawLine(StudioCobalt, pts[i], pts[i + 1], strokeWidth = 2.0f)
+            clipSegmentToRectMm(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, visMinX, visMaxX, visMinY, visMaxY)?.let {
+                drawLine(StudioCobalt, Offset(it[0], it[1]), Offset(it[2], it[3]), strokeWidth = 2.0f)
+            }
         }
         if (state.activeTool == ToolMode.COMPLEX_FILL && pts.size >= 3) {
-            drawLine(
-                StudioCobalt.copy(alpha = 0.65f),
-                pts.last(),
-                pts.first(),
-                strokeWidth = 1.5f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-            )
+            clipSegmentToRectMm(pts.last().x, pts.last().y, pts.first().x, pts.first().y, visMinX, visMaxX, visMinY, visMaxY)?.let {
+                drawLine(
+                    StudioCobalt.copy(alpha = 0.65f),
+                    Offset(it[0], it[1]),
+                    Offset(it[2], it[3]),
+                    strokeWidth = 1.5f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                )
+            }
         }
         pts.forEachIndexed { idx, p ->
-            drawCircle(if (idx == 0) StudioSelectGreen else StudioReshapeYellow, 6f, p)
+            if (p.x in visMinX..visMaxX && p.y in visMinY..visMaxY) {
+                drawCircle(if (idx == 0) StudioSelectGreen else StudioReshapeYellow, 6f, p)
+            }
         }
     }
 }
@@ -3050,12 +3532,31 @@ private fun DrawScope.drawPrimitivePreview(
     p2: PointMm,
     mmToPx: (PointMm) -> Offset
 ) {
+    val visMinX = -48f
+    val visMaxX = size.width + 48f
+    val visMinY = -48f
+    val visMaxY = size.height + 48f
     val tl = mmToPx(PointMm(min(p1.x, p2.x), min(p1.y, p2.y)))
     val br = mmToPx(PointMm(max(p1.x, p2.x), max(p1.y, p2.y)))
-    val s = Size(br.x - tl.x, br.y - tl.y)
+    val w = br.x - tl.x
+    val h = br.y - tl.y
+    val outside = br.x < visMinX || tl.x > visMaxX || br.y < visMinY || tl.y > visMaxY
+    if (outside) return
     when (tool) {
-        ToolMode.RECTANGLE -> drawRect(StudioCobalt, topLeft = tl, size = s, style = Stroke(2f))
-        ToolMode.ELLIPSE -> drawOval(StudioCobalt, topLeft = tl, size = s, style = Stroke(2f))
+        ToolMode.RECTANGLE -> {
+            val left = max(tl.x, -24f)
+            val top = max(tl.y, -24f)
+            val right = min(br.x, size.width + 24f)
+            val bottom = min(br.y, size.height + 24f)
+            if (right > left && bottom > top) {
+                drawRect(StudioCobalt, topLeft = Offset(left, top), size = Size(right - left, bottom - top), style = Stroke(2f))
+            }
+        }
+        ToolMode.ELLIPSE -> {
+            if (w <= 3600f && h <= 3600f) {
+                drawOval(StudioCobalt, topLeft = tl, size = Size(w, h), style = Stroke(2f))
+            }
+        }
         else -> {
             val cx = (p1.x + p2.x) * 0.5f
             val cy = (p1.y + p2.y) * 0.5f
@@ -3066,11 +3567,13 @@ private fun DrawScope.drawPrimitivePreview(
                 StitchEngine.createHeart(PointMm(cx, cy), r * 2f)
             }
             if (pts.size >= 3) {
-                val path = Path().apply {
-                    val f = mmToPx(pts.first())
-                    moveTo(f.x, f.y)
-                    pts.drop(1).forEach { val q = mmToPx(it); lineTo(q.x, q.y) }
-                    close()
+                val path = Path()
+                for (i in pts.indices) {
+                    val pa = mmToPx(pts[i])
+                    val pb = mmToPx(pts[(i + 1) % pts.size])
+                    val clipped = clipSegmentToRectMm(pa.x, pa.y, pb.x, pb.y, visMinX, visMaxX, visMinY, visMaxY) ?: continue
+                    path.moveTo(clipped[0], clipped[1])
+                    path.lineTo(clipped[2], clipped[3])
                 }
                 drawPath(path, StudioCobalt, style = Stroke(2f))
             }
@@ -3085,22 +3588,33 @@ private fun DrawScope.drawMeasureOverlay(
     mmToPx: (PointMm) -> Offset,
     textMeasurer: TextMeasurer
 ) {
+    val visMinX = -48f
+    val visMaxX = size.width + 48f
+    val visMinY = -48f
+    val visMaxY = size.height + 48f
     val pa = mmToPx(a)
     val pb = mmToPx(b)
-    drawLine(StudioAngleOrange, pa, pb, strokeWidth = 2.2f)
-    drawCircle(StudioAngleOrange, 5f, pa)
-    drawCircle(StudioAngleOrange, 5f, pb)
+    val clipped = clipSegmentToRectMm(pa.x, pa.y, pb.x, pb.y, visMinX, visMaxX, visMinY, visMaxY)
+    if (clipped != null) {
+        drawLine(StudioAngleOrange, Offset(clipped[0], clipped[1]), Offset(clipped[2], clipped[3]), strokeWidth = 2.2f)
+    }
+    if (pa.x in visMinX..visMaxX && pa.y in visMinY..visMaxY) drawCircle(StudioAngleOrange, 5f, pa)
+    if (pb.x in visMinX..visMaxX && pb.y in visMinY..visMaxY) drawCircle(StudioAngleOrange, 5f, pb)
     val dist = hypot(b.x - a.x, b.y - a.y)
     val angle = atan2(b.y - a.y, b.x - a.x) * 180f / PI.toFloat()
     val unit = if (arabicUi) "مم" else "mm"
     val label = "%.1f $unit (%.0f°)".format(dist, angle)
-    val mid = Offset((pa.x + pb.x) * 0.5f, (pa.y + pb.y) * 0.5f - 18f)
-    drawText(
-        textMeasurer = textMeasurer,
-        text = label,
-        topLeft = mid,
-        style = TextStyle(color = StudioAngleOrange, fontSize = 11.sp, fontFamily = JetBrainsMonoFontFamily)
-    )
+    val rawMidX = if (clipped != null) (clipped[0] + clipped[2]) * 0.5f else (pa.x + pb.x) * 0.5f
+    val rawMidY = (if (clipped != null) (clipped[1] + clipped[3]) * 0.5f else (pa.y + pb.y) * 0.5f) - 18f
+    if (rawMidX in -80f..(size.width + 40f) && rawMidY in -40f..(size.height + 40f)) {
+        val mid = Offset(rawMidX.coerceIn(4f, max(4f, size.width - 110f)), rawMidY.coerceIn(4f, max(4f, size.height - 24f)))
+        drawText(
+            textMeasurer = textMeasurer,
+            text = label,
+            topLeft = mid,
+            style = TextStyle(color = StudioAngleOrange, fontSize = 11.sp, fontFamily = JetBrainsMonoFontFamily)
+        )
+    }
 }
 
 @Composable

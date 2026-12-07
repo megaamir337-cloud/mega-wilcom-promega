@@ -797,8 +797,19 @@ object StitchEngine {
     }
 
     fun boundsOfObject(obj: EmbroideryObject): RectMm {
-        if (obj.cachedStitches.isNotEmpty()) {
-            return boundsOfPoints(obj.cachedStitches.map { PointMm(it.x, it.y) })
+        val cached = obj.cachedStitches
+        if (cached.isNotEmpty()) {
+            var minX = Float.MAX_VALUE
+            var minY = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE
+            var maxY = -Float.MAX_VALUE
+            for (p in cached) {
+                if (p.x < minX) minX = p.x
+                if (p.y < minY) minY = p.y
+                if (p.x > maxX) maxX = p.x
+                if (p.y > maxY) maxY = p.y
+            }
+            return RectMm(minX, minY, maxX, maxY)
         }
         return when (val g = obj.geometry) {
             is ObjectGeometry.ClosedShape -> boundsOfPoints(g.points)
@@ -1556,27 +1567,55 @@ object StitchEngine {
     /**
      * Extracts stitches inside [rect] from [obj] into an independent [isolatedPart] object,
      * keeping all outside contiguous segments clean without bridging lines across the removed region.
-     * Returns null if [obj] has no stitches inside [rect] or if the entire object is already inside [rect].
      */
     fun extractPartInRect(
         obj: EmbroideryObject,
         rect: RectMm,
         partName: String
+    ): PartExtractionResult? = extractPartByPredicate(obj, partName) { x, y ->
+        x in rect.left..rect.right && y in rect.top..rect.bottom
+    }
+
+    /**
+     * Extracts stitches strictly inside the closed manual [contour] polygon from [obj]
+     * using exact point-in-polygon testing, keeping outside segments clean.
+     */
+    fun extractPartInContour(
+        obj: EmbroideryObject,
+        contour: List<PointMm>,
+        partName: String
+    ): PartExtractionResult? {
+        val openPoly = if (contour.size > 1 && contour.first() == contour.last()) contour.dropLast(1) else contour
+        if (openPoly.size < 3) return null
+        val polyBounds = boundsOfPoints(openPoly)
+        return extractPartByPredicate(obj, partName) { x, y ->
+            x >= polyBounds.left && x <= polyBounds.right &&
+                y >= polyBounds.top && y <= polyBounds.bottom &&
+                com.example.selection.WilcomStudioAutoInnerEngine.isPointInPolygon(x, y, openPoly)
+        }
+    }
+
+    private fun extractPartByPredicate(
+        obj: EmbroideryObject,
+        partName: String,
+        insidePredicate: (Float, Float) -> Boolean
     ): PartExtractionResult? {
         val stitches = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
         if (stitches.size < 2) return null
 
-        val insideFlags = stitches.map { s ->
-            s.x in rect.left..rect.right && s.y in rect.top..rect.bottom
+        val insideFlags = BooleanArray(stitches.size) { idx ->
+            val s = stitches[idx]
+            insidePredicate(s.x, s.y)
         }
-        val insideCount = insideFlags.count { it }
+        var insideCount = 0
+        for (f in insideFlags) if (f) insideCount++
         if (insideCount == 0 || insideCount == stitches.size) return null
 
         val insideSegments = mutableListOf<List<PointMm>>()
         val outsideSegments = mutableListOf<List<PointMm>>()
 
         var curPts = mutableListOf<PointMm>()
-        var curInside = insideFlags.first()
+        var curInside = insideFlags[0]
 
         for (i in stitches.indices) {
             val s = stitches[i]
@@ -1585,34 +1624,54 @@ object StitchEngine {
             if (isIn == curInside) {
                 curPts.add(p)
             } else {
-                if (curPts.size >= 2) {
-                    if (curInside) insideSegments.add(curPts) else outsideSegments.add(curPts)
+                if (curInside) {
+                    if (curPts.isNotEmpty()) insideSegments.add(curPts)
+                } else if (curPts.size >= 2) {
+                    outsideSegments.add(curPts)
                 }
                 curPts = mutableListOf(p)
                 curInside = isIn
             }
         }
-        if (curPts.size >= 2) {
-            if (curInside) insideSegments.add(curPts) else outsideSegments.add(curPts)
+        if (curInside) {
+            if (curPts.isNotEmpty()) insideSegments.add(curPts)
+        } else if (curPts.size >= 2) {
+            outsideSegments.add(curPts)
         }
 
         if (insideSegments.isEmpty()) return null
 
-        // Build isolated part stitches: flatten inside segments, or stitch them sequentially
-        val isolatedStitches = insideSegments.flatten()
-        if (isolatedStitches.size < 2) return null
+        // Build isolated stitches while inserting JUMP markers between disconnected inside segments > 6mm apart
+        val isolatedCached = ArrayList<StitchPoint>(insideCount + insideSegments.size)
+        val isolatedRaw = ArrayList<PointMm>(insideCount)
+        for ((segIdx, seg) in insideSegments.withIndex()) {
+            if (segIdx > 0 && isolatedCached.isNotEmpty()) {
+                val prevEnd = isolatedCached.last()
+                val nextStart = seg.first()
+                if (hypot(nextStart.x - prevEnd.x, nextStart.y - prevEnd.y) > 6.0f) {
+                    isolatedCached.add(StitchPoint(nextStart.x, nextStart.y, StitchKind.JUMP, obj.colorIndex))
+                }
+            }
+            for (pt in seg) {
+                isolatedRaw.add(pt)
+                isolatedCached.add(StitchPoint(pt.x, pt.y, StitchKind.NORMAL, obj.colorIndex))
+            }
+        }
+        if (isolatedRaw.size < 2) return null
 
-        val isolatedObj = regenerate(
-            EmbroideryObject(
-                id = "${obj.id}_part_${System.nanoTime()}",
-                name = partName,
-                toolLabel = obj.toolLabel,
-                colorIndex = obj.colorIndex,
-                geometry = ObjectGeometry.RawStitchBlock(isolatedStitches),
-                params = obj.params.copy(stitchType = StitchType.RUN),
-                visible = obj.visible,
-                locked = false
-            )
+        val isolatedObj = EmbroideryObject(
+            id = "${obj.id}_part_${System.nanoTime()}",
+            name = partName,
+            toolLabel = obj.toolLabel,
+            colorIndex = obj.colorIndex,
+            geometry = ObjectGeometry.RawStitchBlock(isolatedRaw),
+            params = obj.params.copy(stitchType = StitchType.RUN),
+            entryPoint = isolatedRaw.first(),
+            exitPoint = isolatedRaw.last(),
+            visible = obj.visible,
+            locked = false,
+            trimBeforeEntry = obj.trimBeforeEntry,
+            cachedStitches = isolatedCached
         )
 
         val remainingObjs = outsideSegments.mapIndexed { idx, seg ->
@@ -1625,7 +1684,8 @@ object StitchEngine {
                     geometry = ObjectGeometry.RawStitchBlock(seg),
                     params = obj.params.copy(stitchType = StitchType.RUN),
                     visible = obj.visible,
-                    locked = obj.locked
+                    locked = obj.locked,
+                    trimBeforeEntry = idx > 0 || obj.trimBeforeEntry
                 )
             )
         }
@@ -2928,6 +2988,271 @@ object StitchEngine {
             removedDeadStitches = totalDead,
             removedPhantomTrims = totalTrims,
             removedMicroJumps = totalJumps
+        )
+    }
+
+    data class JumpInspectionStats(
+        val totalJumpCommands: Int,
+        val shortJumpCommands: Int,
+        val longJumpCommands: Int,
+        val sameColorShortGaps: Int,
+        val totalRemovableShortJumps: Int,
+        val preservedTrims: Int
+    )
+
+    data class ShortJumpRemovalStats(
+        val doc: com.example.model.DesignDocument,
+        val removedShortJumps: Int,
+        val mergedSameColorGaps: Int,
+        val preservedLongJumps: Int,
+        val preservedColorTrims: Int
+    ) {
+        val totalRemoved: Int get() = removedShortJumps + mergedSameColorGaps
+    }
+
+    private fun processObjectJumpChains(
+        stitches: List<StitchPoint>,
+        thresholdMm: Float,
+        buildFiltered: Boolean
+    ): Pair<List<StitchPoint>, Triple<Int, Int, Int>> {
+        // Triple(shortRemoved, longPreserved, trimsCount)
+        if (stitches.isEmpty()) return stitches to Triple(0, 0, 0)
+        val safeThresh = thresholdMm.coerceIn(0.2f, 25.0f)
+        val out = if (buildFiltered) ArrayList<StitchPoint>(stitches.size) else emptyList<StitchPoint>().toMutableList()
+        var shortRemoved = 0
+        var longPreserved = 0
+        var trimsCount = 0
+
+        var i = 0
+        val n = stitches.size
+        var lastAnchor: StitchPoint? = null
+        while (i < n) {
+            val s = stitches[i]
+            if (s.kind != StitchKind.JUMP) {
+                if (s.kind == StitchKind.TRIM) trimsCount++
+                if (buildFiltered) out.add(s)
+                lastAnchor = s
+                i++
+                continue
+            }
+
+            // Collect contiguous JUMP chain [runStart..runEnd]
+            val runStart = i
+            var runEnd = i
+            while (runEnd + 1 < n && stitches[runEnd + 1].kind == StitchKind.JUMP) {
+                runEnd++
+            }
+            val nextAnchor: StitchPoint? = if (runEnd + 1 < n) stitches[runEnd + 1] else null
+
+            // Measure path length and end-to-end displacement across the jump run
+            var polyLen = 0f
+            var prevPt = lastAnchor ?: stitches[runStart]
+            for (k in runStart..runEnd) {
+                val curPt = stitches[k]
+                polyLen += hypot(curPt.x - prevPt.x, curPt.y - prevPt.y)
+                prevPt = curPt
+            }
+            if (nextAnchor != null) {
+                polyLen += hypot(nextAnchor.x - prevPt.x, nextAnchor.y - prevPt.y)
+            }
+            val directSpan = when {
+                lastAnchor != null && nextAnchor != null ->
+                    hypot(nextAnchor.x - lastAnchor.x, nextAnchor.y - lastAnchor.y)
+                lastAnchor != null ->
+                    hypot(stitches[runEnd].x - lastAnchor.x, stitches[runEnd].y - lastAnchor.y)
+                nextAnchor != null ->
+                    hypot(nextAnchor.x - stitches[runStart].x, nextAnchor.y - stitches[runStart].y)
+                else -> 0f
+            }
+            val effectiveJumpMm = max(directSpan, polyLen)
+            val hasTrimBoundary = (lastAnchor?.kind == StitchKind.TRIM) || (nextAnchor?.kind == StitchKind.TRIM)
+            val runLen = runEnd - runStart + 1
+
+            // Keep long jumps (>= thresholdMm) intact; also keep explicit jumps tied directly to a TRIM boundary unless shorter than 1.5mm
+            val isShortJump = !hasTrimBoundary && effectiveJumpMm < safeThresh
+            if (isShortJump) {
+                shortRemoved += runLen
+            } else {
+                longPreserved += runLen
+                if (buildFiltered) {
+                    for (k in runStart..runEnd) {
+                        out.add(stitches[k])
+                    }
+                }
+            }
+            i = runEnd + 1
+        }
+        return out to Triple(shortRemoved, longPreserved, trimsCount)
+    }
+
+    /**
+     * Scans target objects (or full design when [targetIds] is empty) and counts short jumps strictly < [maxJumpDistanceMm],
+     * distinguishing them from long jumps (>= [maxJumpDistanceMm]) and trims.
+     */
+    fun inspectShortJumps(
+        doc: com.example.model.DesignDocument,
+        targetIds: Set<String> = emptySet(),
+        maxJumpDistanceMm: Float = 5.0f
+    ): JumpInspectionStats {
+        val safeThresh = maxJumpDistanceMm.coerceIn(0.2f, 25.0f)
+        val applyAll = targetIds.isEmpty()
+        var shortJumps = 0
+        var longJumps = 0
+        var preservedTrims = 0
+        var sameColorShortGaps = 0
+
+        var prevEligible: EmbroideryObject? = null
+        var prevVisibleAny: EmbroideryObject? = null
+
+        for (obj in doc.objects) {
+            if (!obj.visible || obj.cachedStitches.isEmpty()) continue
+            val eligible = !obj.locked && (applyAll || obj.id in targetIds)
+            val isColorSwitch = prevVisibleAny != null && prevVisibleAny.colorIndex != obj.colorIndex
+            val hasBoundaryTrim = prevVisibleAny != null && (obj.trimBeforeEntry || (isColorSwitch && doc.trimOnColorChange))
+            if (hasBoundaryTrim) preservedTrims++
+
+            if (eligible) {
+                val (_, counts) = processObjectJumpChains(obj.cachedStitches, safeThresh, buildFiltered = false)
+                shortJumps += counts.first
+                longJumps += counts.second
+                preservedTrims += counts.third
+
+                if (prevEligible != null &&
+                    prevEligible === prevVisibleAny &&
+                    prevEligible.colorIndex == obj.colorIndex &&
+                    !obj.trimBeforeEntry &&
+                    prevEligible.geometry is ObjectGeometry.RawStitchBlock &&
+                    obj.geometry is ObjectGeometry.RawStitchBlock
+                ) {
+                    val exitPt = prevEligible.cachedStitches.lastOrNull { it.kind == StitchKind.NORMAL }
+                        ?: prevEligible.cachedStitches.last()
+                    val entryPt = obj.cachedStitches.firstOrNull { it.kind == StitchKind.NORMAL }
+                        ?: obj.cachedStitches.first()
+                    val gap = hypot(entryPt.x - exitPt.x, entryPt.y - exitPt.y)
+                    if (gap in 0.8f..safeThresh && gap < safeThresh) {
+                        sameColorShortGaps++
+                    }
+                }
+                prevEligible = obj
+            } else {
+                prevEligible = null
+            }
+            prevVisibleAny = obj
+        }
+
+        return JumpInspectionStats(
+            totalJumpCommands = shortJumps + longJumps,
+            shortJumpCommands = shortJumps,
+            longJumpCommands = longJumps,
+            sameColorShortGaps = sameColorShortGaps,
+            totalRemovableShortJumps = shortJumps + sameColorShortGaps,
+            preservedTrims = preservedTrims
+        )
+    }
+
+    /**
+     * Removes ONLY short jump commands strictly < [maxJumpDistanceMm] and merges short same-color unlocked gaps (< [maxJumpDistanceMm] with no TRIM),
+     * while strictly preserving long jumps (>= [maxJumpDistanceMm]), TRIM markers, and color changes.
+     */
+    fun removeShortJumps(
+        doc: com.example.model.DesignDocument,
+        maxJumpDistanceMm: Float = 5.0f,
+        targetIds: Set<String> = emptySet()
+    ): ShortJumpRemovalStats {
+        val safeThresh = maxJumpDistanceMm.coerceIn(0.2f, 25.0f)
+        val applyAll = targetIds.isEmpty()
+        var removedShortJumps = 0
+        var mergedGaps = 0
+        var preservedLongJumps = 0
+        var preservedColorTrims = 0
+
+        // Step 1: Strip only short JUMP chains inside each eligible object
+        val step1Objects = ArrayList<EmbroideryObject>(doc.objects.size)
+        for (obj in doc.objects) {
+            if (obj.locked || !obj.visible || (!applyAll && obj.id !in targetIds) || obj.cachedStitches.isEmpty()) {
+                step1Objects.add(obj)
+                continue
+            }
+            val (filteredStitches, counts) = processObjectJumpChains(obj.cachedStitches, safeThresh, buildFiltered = true)
+            removedShortJumps += counts.first
+            preservedLongJumps += counts.second
+            if (counts.first > 0) {
+                val newGeom = when (val g = obj.geometry) {
+                    is ObjectGeometry.RawStitchBlock -> {
+                        val pts = filteredStitches.map { PointMm(it.x, it.y) }
+                        ObjectGeometry.RawStitchBlock(if (pts.size >= 2) pts else g.stitches)
+                    }
+                    else -> g
+                }
+                step1Objects.add(obj.copy(geometry = newGeom, cachedStitches = filteredStitches))
+            } else {
+                step1Objects.add(obj)
+            }
+        }
+
+        // Step 2: Merge adjacent unlocked same-color RawStitchBlock fragments separated by a short gap (< maxJumpDistanceMm) without TRIM
+        val outObjects = ArrayList<EmbroideryObject>(step1Objects.size)
+        var prevWasEligibleRaw = false
+        for (obj in step1Objects) {
+            val prevOut = outObjects.lastOrNull()
+            if (prevOut != null && prevOut.visible && obj.visible) {
+                val isColorSwitch = prevOut.colorIndex != obj.colorIndex
+                if (obj.trimBeforeEntry || (isColorSwitch && doc.trimOnColorChange)) {
+                    preservedColorTrims++
+                }
+            }
+
+            val isEligibleRaw = !obj.locked &&
+                obj.visible &&
+                (applyAll || obj.id in targetIds) &&
+                obj.geometry is ObjectGeometry.RawStitchBlock &&
+                obj.cachedStitches.isNotEmpty()
+
+            if (isEligibleRaw &&
+                prevWasEligibleRaw &&
+                prevOut != null &&
+                prevOut.colorIndex == obj.colorIndex &&
+                !obj.trimBeforeEntry
+            ) {
+                val exitPt = prevOut.cachedStitches.lastOrNull { it.kind == StitchKind.NORMAL } ?: prevOut.cachedStitches.last()
+                val entryPt = obj.cachedStitches.firstOrNull { it.kind == StitchKind.NORMAL } ?: obj.cachedStitches.first()
+                val gap = hypot(entryPt.x - exitPt.x, entryPt.y - exitPt.y)
+                if (gap in 0.8f..safeThresh && gap < safeThresh) {
+                    val combinedStitches = ArrayList<StitchPoint>(prevOut.cachedStitches.size + obj.cachedStitches.size)
+                    combinedStitches.addAll(prevOut.cachedStitches)
+                    combinedStitches.addAll(obj.cachedStitches)
+                    val combinedRaw = combinedStitches.map { PointMm(it.x, it.y) }
+                    outObjects[outObjects.lastIndex] = prevOut.copy(
+                        geometry = ObjectGeometry.RawStitchBlock(combinedRaw),
+                        cachedStitches = combinedStitches
+                    )
+                    mergedGaps++
+                    prevWasEligibleRaw = true
+                    continue
+                }
+            }
+
+            outObjects.add(obj)
+            prevWasEligibleRaw = isEligibleRaw
+        }
+
+        val totalRemoved = removedShortJumps + mergedGaps
+        val updatedDoc = if (totalRemoved > 0) {
+            syncStartEndAnchors(
+                doc.copy(
+                    objects = outObjects,
+                    isDirty = true
+                )
+            )
+        } else {
+            doc
+        }
+        return ShortJumpRemovalStats(
+            doc = updatedDoc,
+            removedShortJumps = removedShortJumps,
+            mergedSameColorGaps = mergedGaps,
+            preservedLongJumps = preservedLongJumps,
+            preservedColorTrims = preservedColorTrims
         )
     }
 

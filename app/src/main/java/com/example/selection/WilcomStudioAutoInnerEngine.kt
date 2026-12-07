@@ -74,7 +74,8 @@ data class DesignAutoInnerSelection(
     val outerStitchCount: Int,
     val selectedStitchCount: Int,
     val objectSelections: List<ObjectInnerStitchSelection>,
-    val selectedPreviewPointsMm: FloatArray
+    val selectedPreviewPointsMm: FloatArray,
+    val isManualContour: Boolean = false
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -88,7 +89,8 @@ data class DesignAutoInnerSelection(
             outerStitchCount == other.outerStitchCount &&
             selectedStitchCount == other.selectedStitchCount &&
             objectSelections == other.objectSelections &&
-            selectedPreviewPointsMm.contentEquals(other.selectedPreviewPointsMm)
+            selectedPreviewPointsMm.contentEquals(other.selectedPreviewPointsMm) &&
+            isManualContour == other.isManualContour
     }
 
     override fun hashCode(): Int {
@@ -102,6 +104,7 @@ data class DesignAutoInnerSelection(
         result = 31 * result + selectedStitchCount
         result = 31 * result + objectSelections.hashCode()
         result = 31 * result + selectedPreviewPointsMm.contentHashCode()
+        result = 31 * result + isManualContour.hashCode()
         return result
     }
 }
@@ -407,7 +410,165 @@ object WilcomStudioAutoInnerEngine {
             outerStitchCount = outerCount,
             selectedStitchCount = totalSelectedStitches,
             objectSelections = objSelections,
-            selectedPreviewPointsMm = finalPreview
+            selectedPreviewPointsMm = finalPreview,
+            isManualContour = false
+        )
+    }
+
+    /**
+     * اختبار سريع لوقوع نقطة داخل مضلع مغلق باستخدام خوارزمية Ray Casting (Even-Odd).
+     */
+    fun isPointInPolygon(x: Float, y: Float, polygon: List<PointMm>): Boolean {
+        val n = polygon.size
+        if (n < 3) return false
+        var inside = false
+        var j = n - 1
+        for (i in 0 until n) {
+            val pi = polygon[i]
+            val pj = polygon[j]
+            val intersects = ((pi.y > y) != (pj.y > y)) &&
+                (x < (pj.x - pi.x) * (y - pi.y) / ((pj.y - pi.y).let { if (abs(it) < 1e-6f) 1e-6f else it }) + pi.x)
+            if (intersects) inside = !inside
+            j = i
+        }
+        return inside
+    }
+
+    /**
+     * تحديد كونتور يدوي مرسوم بالإصبع أو بالنقاط مثل ويلكم تماماً:
+     * يغلق المسار اليدوي ويحدد بدقة كل الغرز الواقعة داخله بدون افتراضات مربعة.
+     */
+    fun applyManualContourForObjects(
+        objects: List<EmbroideryObject>,
+        rawContourMm: List<PointMm>,
+        selectedObjectIds: Set<String> = emptySet(),
+        smoothFreehand: Boolean = false
+    ): DesignAutoInnerSelection? {
+        if (rawContourMm.size < 3) return null
+
+        val dedup = ArrayList<PointMm>(rawContourMm.size)
+        for (pt in rawContourMm) {
+            if (!pt.x.isFinite() || !pt.y.isFinite()) continue
+            if (dedup.isEmpty() || hypot(pt.x - dedup.last().x, pt.y - dedup.last().y) >= 0.35f) {
+                dedup.add(pt)
+            }
+        }
+        if (dedup.size > 1 && hypot(dedup.first().x - dedup.last().x, dedup.first().y - dedup.last().y) < 0.35f) {
+            dedup.removeAt(dedup.lastIndex)
+        }
+        if (dedup.size < 3) return null
+
+        val openLoop = if (smoothFreehand && dedup.size >= 8) {
+            val closedRaw = dedup + dedup.first()
+            val simplified = simplifyClosedLoop(closedRaw, epsilonMm = 0.38f)
+            val smoothed = chaikinSmoothClosedLoop(simplified, passes = 1)
+            if (smoothed.size >= 4) smoothed.dropLast(1) else dedup
+        } else {
+            dedup
+        }
+        if (openLoop.size < 3) return null
+
+        var cMinX = Float.POSITIVE_INFINITY
+        var cMaxX = Float.NEGATIVE_INFINITY
+        var cMinY = Float.POSITIVE_INFINITY
+        var cMaxY = Float.NEGATIVE_INFINITY
+        for (p in openLoop) {
+            if (p.x < cMinX) cMinX = p.x
+            if (p.x > cMaxX) cMaxX = p.x
+            if (p.y < cMinY) cMinY = p.y
+            if (p.y > cMaxY) cMaxY = p.y
+        }
+        if (!cMinX.isFinite() || !cMaxX.isFinite() || !cMinY.isFinite() || !cMaxY.isFinite()) return null
+        if ((cMaxX - cMinX) < 1.5f && (cMaxY - cMinY) < 1.5f) return null
+
+        val contourRectMm = RectMm(cMinX, cMinY, cMaxX, cMaxY)
+        val closedContour = openLoop + openLoop.first()
+
+        val useAllVisible = selectedObjectIds.isEmpty()
+        val objSelections = ArrayList<ObjectInnerStitchSelection>(objects.size.coerceAtMost(32))
+        var totalVisibleStitches = 0
+        var totalSelectedStitches = 0
+
+        for (oIdx in 0 until objects.size) {
+            val obj = objects[oIdx]
+            if (!obj.visible) continue
+            if (!useAllVisible && obj.id !in selectedObjectIds) continue
+
+            val stitches = obj.cachedStitches
+            if (stitches.isEmpty()) continue
+            totalVisibleStitches += stitches.count { it.kind == StitchKind.NORMAL }
+
+            val ob = StitchEngine.boundsOfObject(obj)
+            val overlaps = ob.left <= cMaxX && ob.right >= cMinX && ob.top <= cMaxY && ob.bottom >= cMinY
+            if (!overlaps) continue
+
+            var buf = IntArray(min(stitches.size, 256))
+            var count = 0
+            for (i in 0 until stitches.size) {
+                val st = stitches[i]
+                if (st.kind != StitchKind.NORMAL) continue
+                if (st.x < cMinX || st.x > cMaxX || st.y < cMinY || st.y > cMaxY) continue
+                if (isPointInPolygon(st.x, st.y, openLoop)) {
+                    if (count == buf.size) {
+                        buf = buf.copyOf(buf.size * 2)
+                    }
+                    buf[count++] = i
+                }
+            }
+
+            if (count > 0) {
+                val exact = if (count == buf.size) buf else buf.copyOf(count)
+                objSelections.add(
+                    ObjectInnerStitchSelection(
+                        objectId = obj.id,
+                        colorIndex = obj.colorIndex,
+                        stitchIndices = exact
+                    )
+                )
+                totalSelectedStitches += count
+            }
+        }
+
+        val previewStep = max(1, totalSelectedStitches / MAX_PREVIEW_POINTS)
+        val previewCapacity = ((totalSelectedStitches + previewStep - 1) / previewStep) * 2
+        val previewCoords = FloatArray(previewCapacity)
+        var outCoordIdx = 0
+        var seenCount = 0
+
+        if (totalSelectedStitches > 0 && objSelections.isNotEmpty()) {
+            val byId = objects.associateBy { it.id }
+            for (sel in objSelections) {
+                val stitches = byId[sel.objectId]?.cachedStitches ?: continue
+                val indices = sel.stitchIndices
+                for (k in 0 until indices.size) {
+                    if (seenCount % previewStep == 0 && outCoordIdx + 1 < previewCoords.size) {
+                        val st = stitches[indices[k]]
+                        previewCoords[outCoordIdx++] = st.x
+                        previewCoords[outCoordIdx++] = st.y
+                    }
+                    seenCount++
+                }
+            }
+        }
+
+        val finalPreview = if (outCoordIdx == previewCoords.size) {
+            previewCoords
+        } else {
+            previewCoords.copyOf(outCoordIdx)
+        }
+
+        return DesignAutoInnerSelection(
+            outerBoundsMm = contourRectMm,
+            innerBoundsMm = contourRectMm,
+            innerPathMm = closedContour,
+            innerContoursMm = listOf(closedContour),
+            insetMm = 0f,
+            customInsetMm = null,
+            outerStitchCount = totalVisibleStitches,
+            selectedStitchCount = totalSelectedStitches,
+            objectSelections = objSelections,
+            selectedPreviewPointsMm = finalPreview,
+            isManualContour = true
         )
     }
 

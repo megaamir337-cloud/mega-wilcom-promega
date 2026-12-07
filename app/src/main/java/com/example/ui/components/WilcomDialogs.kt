@@ -944,11 +944,11 @@ fun ZoomPresetsDialog(
     onResetCenter: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var draftPercent by remember { mutableFloatStateOf((currentZoom * 100f).coerceIn(5f, 2500f)) }
+    var draftPercent by remember { mutableFloatStateOf((currentZoom * 100f).coerceIn(5f, 2000f)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (arabicUi) "التحكم السلس في الزوم (5% - 2500%)" else "Smooth Deep Zoom (5% – 2500%)") },
+        title = { Text(if (arabicUi) "التحكم السلس في الزوم (5% - 2000%)" else "Smooth Deep Zoom (5% – 2000%)") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -958,7 +958,7 @@ fun ZoomPresetsDialog(
                 Slider(
                     value = draftPercent,
                     onValueChange = { draftPercent = it },
-                    valueRange = 5f..2500f
+                    valueRange = 5f..2000f
                 )
                 Text(
                     text = if (arabicUi) "تصغير جداً ↔ تكبير جداً:" else "Zoom Out ↔ Deep Zoom In:",
@@ -966,7 +966,7 @@ fun ZoomPresetsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(5, 10, 25, 50, 100, 150, 250, 500, 1000, 1800, 2500).forEach { pct ->
+                    listOf(5, 10, 25, 50, 100, 150, 250, 500, 1000, 1500, 2000).forEach { pct ->
                         ChoiceChip("$pct%", draftPercent.roundToInt() == pct) {
                             draftPercent = pct.toFloat()
                             onSelectPercent(pct)
@@ -2505,6 +2505,126 @@ fun WilcomProToolsDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(if (arabicUi) "إغلاق" else "Close") }
+        }
+    )
+}
+
+@Composable
+fun RemoveShortJumpsDialog(
+    doc: DesignDocument,
+    hasSelection: Boolean,
+    selectedObjectIds: Set<String>,
+    arabicUi: Boolean,
+    onConfirm: (wholeDesign: Boolean, maxJumpDistanceMm: Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var wholeDesign by remember { mutableStateOf(!hasSelection) }
+    var thresholdMm by remember { mutableFloatStateOf(5.0f) }
+
+    val stats = remember(doc, wholeDesign, selectedObjectIds, thresholdMm) {
+        StitchEngine.inspectShortJumps(
+            doc = doc,
+            targetIds = if (wholeDesign) emptySet() else selectedObjectIds,
+            maxJumpDistanceMm = thresholdMm
+        )
+    }
+
+    AlertDialog(
+        modifier = Modifier.testTag("remove_short_jumps_dialog"),
+        onDismissRequest = onDismiss,
+        title = { Text(if (arabicUi) "إزالة الجامب القصير" else "Remove Short Jumps") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (arabicUi) {
+                        "يحذف أوامر الجامب القصيرة والأقل من المسافة المحددة فقط مع الحفاظ التام على الجامب الطويل والمقصات وتغيير الألوان."
+                    } else {
+                        "Removes only short jump commands shorter than the selected threshold while keeping long jumps, trims, and color changes intact."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (hasSelection) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChoiceChip(if (arabicUi) "كل التصميم" else "Whole Design", wholeDesign) { wholeDesign = true }
+                        ChoiceChip(if (arabicUi) "المحدد فقط" else "Selected Only", !wholeDesign) { wholeDesign = false }
+                    }
+                }
+
+                Text(
+                    text = if (arabicUi) {
+                        "أقصى مسافة للجامب القصير المحذوف: ${"%.1f".format(thresholdMm)} مم"
+                    } else {
+                        "Max short jump threshold: ${"%.1f".format(thresholdMm)} mm"
+                    },
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                )
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(2.0f, 3.0f, 5.0f, 8.0f, 10.0f).forEach { preset ->
+                        ChoiceChip("${preset.toInt()} ${if (arabicUi) "مم" else "mm"}", kotlin.math.abs(thresholdMm - preset) < 0.1f) {
+                            thresholdMm = preset
+                        }
+                    }
+                }
+
+                Slider(
+                    value = thresholdMm,
+                    onValueChange = { thresholdMm = (it * 2f).roundToInt() / 2f },
+                    valueRange = 1.0f..15.0f,
+                    steps = 27
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        InfoLine(
+                            label = if (arabicUi) "جامب قصير سيُزال (< ${"%.1f".format(thresholdMm)} مم):" else "Short jumps to remove (< ${"%.1f".format(thresholdMm)} mm):",
+                            value = "${stats.shortJumpCommands}"
+                        )
+                        InfoLine(
+                            label = if (arabicUi) "فجوات كتل قصيرة ستُوصل:" else "Short block gaps to merge:",
+                            value = "${stats.sameColorShortGaps}"
+                        )
+                        InfoLine(
+                            label = if (arabicUi) "جامب طويل سيُحفظ (≥ ${"%.1f".format(thresholdMm)} مم):" else "Long jumps preserved (≥ ${"%.1f".format(thresholdMm)} mm):",
+                            value = "${stats.longJumpCommands}"
+                        )
+                        InfoLine(
+                            label = if (arabicUi) "مقصات وتغيير ألوان محفوظة:" else "Trims & color cuts preserved:",
+                            value = "${stats.preservedTrims}"
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(wholeDesign, thresholdMm)
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("remove_short_jumps_confirm_btn")
+            ) {
+                Text(if (arabicUi) "تطبيق إزالة الجامب" else "Remove Short Jumps")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (arabicUi) "إلغاء" else "Cancel") }
         }
     )
 }

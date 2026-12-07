@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -129,8 +130,11 @@ fun ColorObjectListDocker(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
-                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.minimumInteractiveComponentSize().size(36.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
                 }
             }
             HorizontalDivider()
@@ -278,24 +282,24 @@ fun ColorObjectListDocker(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            IconButton(onClick = { onMoveSequence(obj.id, -1) }, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Default.ArrowUpward, contentDescription = "Move earlier", modifier = Modifier.size(14.dp))
+                            IconButton(onClick = { onMoveSequence(obj.id, -1) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = "Move earlier", modifier = Modifier.size(16.dp))
                             }
-                            IconButton(onClick = { onMoveSequence(obj.id, 1) }, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Default.ArrowDownward, contentDescription = "Move later", modifier = Modifier.size(14.dp))
+                            IconButton(onClick = { onMoveSequence(obj.id, 1) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = "Move later", modifier = Modifier.size(16.dp))
                             }
-                            IconButton(onClick = { onToggleVisible(obj.id) }, modifier = Modifier.size(26.dp)) {
+                            IconButton(onClick = { onToggleVisible(obj.id) }, modifier = Modifier.size(32.dp)) {
                                 Icon(
                                     imageVector = if (obj.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
                                     contentDescription = "Toggle visibility",
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
-                            IconButton(onClick = { onToggleLocked(obj.id) }, modifier = Modifier.size(26.dp)) {
+                            IconButton(onClick = { onToggleLocked(obj.id) }, modifier = Modifier.size(32.dp)) {
                                 Icon(
                                     imageVector = if (obj.locked) Icons.Default.Lock else Icons.Default.LockOpen,
                                     contentDescription = "Toggle lock",
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -345,8 +349,11 @@ fun ObjectPropertiesDocker(
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.minimumInteractiveComponentSize().size(36.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
                 }
             }
 

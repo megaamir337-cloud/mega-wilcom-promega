@@ -64,6 +64,7 @@ import com.example.ui.components.MergeDesignsDialog
 import com.example.ui.components.MonogramDialog
 import com.example.ui.components.ObjectPropertiesDocker
 import com.example.ui.components.ProductionWorksheetDialog
+import com.example.ui.components.RemoveShortJumpsDialog
 import com.example.ui.components.ResizeDesignDialog
 import com.example.ui.components.SavedDesignsDialog
 import com.example.ui.components.SpeedOptimizeDialog
@@ -107,6 +108,7 @@ fun WilcomStudioScreen(
     var showMergeDialog by remember { mutableStateOf(false) }
     var showMachineStartPathDialog by remember { mutableStateOf(false) }
     var showCleanStitchesDialog by remember { mutableStateOf(false) }
+    var showRemoveShortJumpsDialog by remember { mutableStateOf(false) }
     var showLeadInJumpDialog by remember { mutableStateOf(false) }
     var showSpeedOptimizeDialog by remember { mutableStateOf(false) }
     var showTrimManagerDialog by remember { mutableStateOf(false) }
@@ -135,10 +137,12 @@ fun WilcomStudioScreen(
             state.dockers.objectProperties ||
             state.draftPoints.isNotEmpty() ||
             state.draftColumnPairs.isNotEmpty() ||
+            state.manualContourPoints.isNotEmpty() ||
             state.slowRedraw.active
     ) {
         when {
             state.slowRedraw.active -> viewModel.stopSlowRedraw()
+            state.manualContourPoints.isNotEmpty() -> viewModel.clearManualContourDraft()
             state.draftPoints.isNotEmpty() || state.draftColumnPairs.isNotEmpty() -> viewModel.cancelDraft()
             state.dockers.objectProperties -> viewModel.updateDockers { it.copy(objectProperties = false) }
             state.dockers.colorObjectList -> viewModel.updateDockers { it.copy(colorObjectList = false) }
@@ -298,6 +302,7 @@ fun WilcomStudioScreen(
                 onToggleSlowRedraw = { viewModel.toggleSlowRedraw() },
                 onShowZoomDialog = { showZoomDialog = true },
                 onSelectStructureTool = { viewModel.selectTool(ToolMode.SELECT_STRUCTURE) },
+                onManualContourTool = { viewModel.selectTool(ToolMode.MANUAL_CONTOUR) },
                 onSelectWholeStructureAutoInner = { viewModel.selectWholeStructureAutoInner() },
                 onToggleAutoInnerSelection = { viewModel.toggleAutoInnerSelection() },
                 onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
@@ -313,6 +318,7 @@ fun WilcomStudioScreen(
                 onShowMergeDialog = { showMergeDialog = true },
                 onShowMachineStartPathDialog = { showMachineStartPathDialog = true },
                 onShowCleanStitchesDialog = { showCleanStitchesDialog = true },
+                onShowRemoveShortJumpsDialog = { showRemoveShortJumpsDialog = true },
                 onShowLeadInJumpDialog = { showLeadInJumpDialog = true },
                 onShowSpeedOptimizeDialog = { showSpeedOptimizeDialog = true },
                 onShowTrimManagerDialog = { showTrimManagerDialog = true },
@@ -369,6 +375,7 @@ fun WilcomStudioScreen(
                 onZoomFit = { viewModel.zoomToFit() },
                 onShowZoomDialog = { showZoomDialog = true },
                 onSelectStructureTool = { viewModel.selectTool(ToolMode.SELECT_STRUCTURE) },
+                onManualContourTool = { viewModel.selectTool(ToolMode.MANUAL_CONTOUR) },
                 onToggleAutoInnerSelection = { viewModel.toggleAutoInnerSelection() },
                 onSelectPartTool = { viewModel.selectTool(ToolMode.SELECT_PART) },
                 onBreakApartParts = { viewModel.breakApartIntoParts() },
@@ -382,6 +389,7 @@ fun WilcomStudioScreen(
                 onShowMergeDialog = { showMergeDialog = true },
                 onShowMachineStartPathDialog = { showMachineStartPathDialog = true },
                 onShowCleanStitchesDialog = { showCleanStitchesDialog = true },
+                onShowRemoveShortJumpsDialog = { showRemoveShortJumpsDialog = true },
                 onShowLeadInJumpDialog = { showLeadInJumpDialog = true },
                 onShowSpeedOptimizeDialog = { showSpeedOptimizeDialog = true },
                 onShowTrimManagerDialog = { showTrimManagerDialog = true },
@@ -460,7 +468,13 @@ fun WilcomStudioScreen(
                             onPickCustomStartPoint = { pt -> viewModel.setMachineStartAtCanvasPoint(pt) },
                             onTrimCanvasTap = { pt, addMode -> viewModel.handleCanvasTrimTap(pt, addMode) },
                             onDeselectAll = { viewModel.deselectAll() },
-                            onToggleEditLock = { viewModel.toggleEditLock() }
+                            onToggleEditLock = { viewModel.toggleEditLock() },
+                            onAddManualContourPoint = { viewModel.addManualContourPoint(it) },
+                            onUndoManualContourPoint = { viewModel.undoManualContourPoint() },
+                            onClearManualContourDraft = { viewModel.clearManualContourDraft() },
+                            onFinishManualContour = { pts, smooth -> viewModel.finishManualContourSelection(pts, smooth) },
+                            onConvertContourToFill = { viewModel.convertManualContourToTatamiFill() },
+                            onStartNewManualContour = { viewModel.startNewManualContour() }
                         )
 
                         // On compact portrait screens, dockers slide over right edge
@@ -795,6 +809,22 @@ fun WilcomStudioScreen(
                 )
             },
             onDismiss = { showCleanStitchesDialog = false }
+        )
+    }
+
+    if (showRemoveShortJumpsDialog) {
+        RemoveShortJumpsDialog(
+            doc = state.activeDoc,
+            hasSelection = state.selectedObjectIds.isNotEmpty(),
+            selectedObjectIds = state.selectedObjectIds,
+            arabicUi = state.arabicUi,
+            onConfirm = { wholeDesign, maxJumpDistanceMm ->
+                viewModel.removeShortJumps(
+                    wholeDesign = wholeDesign,
+                    maxJumpDistanceMm = maxJumpDistanceMm
+                )
+            },
+            onDismiss = { showRemoveShortJumpsDialog = false }
         )
     }
 

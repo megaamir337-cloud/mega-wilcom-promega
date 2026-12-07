@@ -11,6 +11,7 @@ import com.example.model.StitchKind
 import com.example.model.StitchParams
 import com.example.model.StitchPoint
 import com.example.model.StitchType
+import com.example.model.ToolMode
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.example.selection.StudioStitch
@@ -1436,9 +1437,9 @@ class StitchEngineAndDstTest {
         assertEquals(origBounds.centerX, lockedBounds.centerX, 0.01f)
         assertEquals(origBounds.centerY, lockedBounds.centerY, 0.01f)
 
-        // Navigation (Pan & Zoom) remains active and safely clamped at deep zoom
+        // Navigation (Pan & Zoom) remains active and safely clamped at deep zoom (2000% = 20.0f)
         vm.setZoomAndPan(zoom = 999f, panMm = PointMm(40f, -20f))
-        assertEquals(18.0f, vm.uiState.value.zoom, 0.001f)
+        assertEquals(20.0f, vm.uiState.value.zoom, 0.001f)
         assertEquals(40f, vm.uiState.value.panMm.x, 0.001f)
         assertEquals(-20f, vm.uiState.value.panMm.y, 0.001f)
 
@@ -1454,5 +1455,284 @@ class StitchEngineAndDstTest {
         val movedBounds = StitchEngine.boundsOfObject(vm.uiState.value.activeDoc.objects.first { it.id == firstObj.id })
         assertEquals(origBounds.centerX + 10f, movedBounds.centerX, 0.05f)
         assertEquals(origBounds.centerY + 5f, movedBounds.centerY, 0.05f)
+    }
+
+    @Test
+    fun manualContourPolygonSelectionAndActionsWorkLikeWilcom() {
+        // 1. Engine polygon accuracy: L-shaped contour excludes stitches inside bounding box's upper-right notch
+        val insidePts = listOf(
+            PointMm(-15f, -15f), PointMm(-5f, -15f), PointMm(-15f, 15f), PointMm(15f, 15f)
+        )
+        val notchOutsidePts = listOf(
+            PointMm(10f, -12f), PointMm(15f, -12f), PointMm(12f, -6f)
+        )
+        val allPts = insidePts + notchOutsidePts
+        val stitchBlockObj = EmbroideryObject(
+            id = "poly_test_obj",
+            name = "Poly Grid",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(allPts),
+            params = StitchParams(),
+            cachedStitches = allPts.map { StitchPoint(it.x, it.y, kind = StitchKind.NORMAL) }
+        )
+        // L-shaped polygon covering bottom half + left arm, leaving top-right [0..20, -20..0] outside
+        val lPolygon = listOf(
+            PointMm(-20f, -20f),
+            PointMm(0f, -20f),
+            PointMm(0f, 0f),
+            PointMm(20f, 0f),
+            PointMm(20f, 20f),
+            PointMm(-20f, 20f)
+        )
+        val engineRes = WilcomStudioAutoInnerEngine.applyManualContourForObjects(
+            objects = listOf(stitchBlockObj),
+            rawContourMm = lPolygon,
+            smoothFreehand = false
+        )
+        assertNotNull(engineRes)
+        engineRes!!
+        assertTrue(engineRes.isManualContour)
+        assertEquals("Only the 4 stitches inside the L-polygon should be selected", 4, engineRes.selectedStitchCount)
+        assertEquals(setOf(0, 1, 2, 3), engineRes.objectSelections.first().stitchIndices.toSet())
+
+        // 2. ViewModel workflow: polygon tap + undo point + finish, freehand smooth finish, isolate, border, fill, delete
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+        vm.selectTool(ToolMode.MANUAL_CONTOUR)
+        assertEquals(ToolMode.MANUAL_CONTOUR, vm.uiState.value.activeTool)
+
+        val b = vm.uiState.value.activeDoc.bounds
+        val cx = b.centerX
+        val cy = b.centerY
+        val rx = (b.width * 0.28f).coerceAtLeast(8f)
+        val ry = (b.height * 0.28f).coerceAtLeast(8f)
+
+        // Tap 4 vertices + 1 accidental point -> undo -> finish polygon
+        vm.addManualContourPoint(PointMm(cx - rx, cy - ry))
+        vm.addManualContourPoint(PointMm(cx + rx, cy - ry))
+        vm.addManualContourPoint(PointMm(cx + rx, cy + ry))
+        vm.addManualContourPoint(PointMm(cx - rx, cy + ry))
+        vm.addManualContourPoint(PointMm(cx, cy))
+        assertEquals(5, vm.uiState.value.manualContourPoints.size)
+        vm.undoManualContourPoint()
+        assertEquals(4, vm.uiState.value.manualContourPoints.size)
+
+        vm.finishManualContourSelection(smoothFreehand = false)
+        val tapInner = vm.uiState.value.activeInnerSelection
+        assertNotNull(tapInner)
+        assertTrue(tapInner!!.isManualContour)
+        assertTrue(tapInner.selectedStitchCount > 0)
+        assertTrue(vm.uiState.value.manualContourPoints.isEmpty())
+
+        // Convert manual contour to Satin Border
+        val objCountBeforeBorder = vm.uiState.value.activeDoc.objects.size
+        vm.convertInnerContourToBorder(asSatinBorder = true)
+        assertEquals(objCountBeforeBorder + 1, vm.uiState.value.activeDoc.objects.size)
+        val createdSatin = vm.uiState.value.activeDoc.objects.last()
+        assertEquals(StitchType.SATIN, createdSatin.params.stitchType)
+        assertTrue(createdSatin.stitchCount > 10)
+
+        // Freehand finger trace contour -> convert to Tatami Fill
+        val freehandCircle = (0 until 24).map { i ->
+            val a = (i * 15.0 * Math.PI / 180.0).toFloat()
+            PointMm(cx + kotlin.math.cos(a) * rx, cy + kotlin.math.sin(a) * ry)
+        }
+        vm.selectTool(ToolMode.MANUAL_CONTOUR)
+        vm.finishManualContourSelection(pointsOverride = freehandCircle, smoothFreehand = true)
+        val freehandInner = vm.uiState.value.activeInnerSelection
+        assertNotNull(freehandInner)
+        assertTrue(freehandInner!!.isManualContour)
+        assertTrue(freehandInner.innerContoursMm.first().size >= 10)
+
+        val objCountBeforeFill = vm.uiState.value.activeDoc.objects.size
+        vm.convertManualContourToTatamiFill()
+        assertEquals(objCountBeforeFill + 1, vm.uiState.value.activeDoc.objects.size)
+        assertEquals(StitchType.TATAMI, vm.uiState.value.activeDoc.objects.last().params.stitchType)
+
+        // Isolate stitches inside a smaller manual contour & verify isolated part exists cleanly
+        val smallPoly = listOf(
+            PointMm(cx - rx * 0.6f, cy - ry * 0.6f),
+            PointMm(cx + rx * 0.6f, cy - ry * 0.6f),
+            PointMm(cx + rx * 0.6f, cy + ry * 0.6f),
+            PointMm(cx - rx * 0.6f, cy + ry * 0.6f)
+        )
+        vm.selectTool(ToolMode.MANUAL_CONTOUR)
+        vm.finishManualContourSelection(pointsOverride = smallPoly, smoothFreehand = false)
+        val capturedBeforeIsolate = vm.uiState.value.activeInnerSelection!!.selectedStitchCount
+        assertTrue(capturedBeforeIsolate > 0)
+        vm.isolateInnerSelectionAsPart()
+        assertNull(vm.uiState.value.activeInnerSelection)
+        assertTrue(vm.uiState.value.selectedObjectIds.isNotEmpty())
+        val isolatedTotal = vm.uiState.value.activeDoc.objects
+            .filter { it.id in vm.uiState.value.selectedObjectIds }
+            .sumOf { it.stitchCount }
+        assertTrue("Isolated total ($isolatedTotal) should cover captured ($capturedBeforeIsolate)", isolatedTotal >= capturedBeforeIsolate)
+
+        // Delete inside manual contour removes stitches inside the polygon
+        val totalBeforeDelete = vm.uiState.value.activeDoc.totalStitches
+        vm.selectTool(ToolMode.MANUAL_CONTOUR)
+        vm.finishManualContourSelection(pointsOverride = smallPoly, smoothFreehand = false)
+        assertTrue(vm.uiState.value.activeInnerSelection!!.selectedStitchCount > 0)
+        vm.deleteInnerSelectedStitches()
+        assertTrue(
+            "Deleting stitches inside manual contour should reduce total stitches ($totalBeforeDelete -> ${vm.uiState.value.activeDoc.totalStitches})",
+            vm.uiState.value.activeDoc.totalStitches < totalBeforeDelete
+        )
+    }
+
+    @Test
+    fun removeShortJumpsOnlyStripsShortJumpsAndPreservesLongJumpsAndTrims() {
+        val stitchesObj1 = listOf(
+            StitchPoint(0f, 0f, StitchKind.NORMAL, 0),
+            StitchPoint(2f, 0f, StitchKind.NORMAL, 0),
+            // Short 2.5mm JUMP span (2 -> 3.5 -> 4.5mm < 5.0mm) -> MUST be removed
+            StitchPoint(3.5f, 0f, StitchKind.JUMP, 0),
+            StitchPoint(4.5f, 0f, StitchKind.NORMAL, 0),
+            // Long 12.0mm JUMP span (4.5 -> 14.5 -> 16.5mm >= 5.0mm) -> MUST be preserved
+            StitchPoint(14.5f, 0f, StitchKind.JUMP, 0),
+            StitchPoint(16.5f, 0f, StitchKind.NORMAL, 0),
+            // Explicit TRIM -> MUST be preserved regardless of distance
+            StitchPoint(18.0f, 0f, StitchKind.TRIM, 0),
+            StitchPoint(20.0f, 0f, StitchKind.NORMAL, 0)
+        )
+        val obj1 = EmbroideryObject(
+            id = "jump_obj_1",
+            name = "Part 1",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(stitchesObj1.map { PointMm(it.x, it.y) }),
+            params = StitchParams(),
+            cachedStitches = stitchesObj1
+        )
+        // Same-color RawStitchBlock starting 3.5mm away (20.0 -> 23.5) without TRIM -> short block gap merged into obj1
+        val stitchesObj2 = listOf(
+            StitchPoint(23.5f, 0f, StitchKind.NORMAL, 0),
+            StitchPoint(25.5f, 0f, StitchKind.NORMAL, 0)
+        )
+        val obj2 = EmbroideryObject(
+            id = "jump_obj_2",
+            name = "Part 2",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(stitchesObj2.map { PointMm(it.x, it.y) }),
+            params = StitchParams(),
+            cachedStitches = stitchesObj2,
+            trimBeforeEntry = false
+        )
+        // Different-color object -> MUST remain separate and preserve color transition trim
+        val stitchesObj3 = listOf(
+            StitchPoint(27.0f, 0f, StitchKind.NORMAL, 1),
+            StitchPoint(29.0f, 0f, StitchKind.NORMAL, 1)
+        )
+        val obj3 = EmbroideryObject(
+            id = "jump_obj_3",
+            name = "Part 3",
+            toolLabel = "DST",
+            colorIndex = 1,
+            geometry = ObjectGeometry.RawStitchBlock(stitchesObj3.map { PointMm(it.x, it.y) }),
+            params = StitchParams(),
+            cachedStitches = stitchesObj3,
+            trimBeforeEntry = false
+        )
+
+        val doc = SampleDesigns.createBlankDesign(2).copy(
+            objects = listOf(obj1, obj2, obj3),
+            trimOnColorChange = true
+        )
+
+        val preview = StitchEngine.inspectShortJumps(doc, targetIds = emptySet(), maxJumpDistanceMm = 5.0f)
+        assertEquals(1, preview.shortJumpCommands)
+        assertEquals(1, preview.sameColorShortGaps)
+        assertEquals(1, preview.longJumpCommands)
+        assertTrue(preview.preservedTrims >= 2)
+
+        val res = StitchEngine.removeShortJumps(doc, targetIds = emptySet(), maxJumpDistanceMm = 5.0f)
+        val cleanedDoc = res.doc
+        assertEquals(1, res.removedShortJumps)
+        assertEquals(1, res.mergedSameColorGaps)
+        assertEquals(1, res.preservedLongJumps)
+        assertEquals(2, cleanedDoc.objects.size)
+
+        val mergedColor0 = cleanedDoc.objects[0]
+        assertEquals(0, mergedColor0.colorIndex)
+        // Short JUMP was removed (so x=3.5f coordinate is gone), long JUMP at 14.5f and TRIM at 18.0f remain
+        assertTrue(mergedColor0.cachedStitches.none { it.kind == StitchKind.JUMP && kotlin.math.abs(it.x - 3.5f) < 0.05f })
+        assertTrue(mergedColor0.cachedStitches.any { it.kind == StitchKind.JUMP && kotlin.math.abs(it.x - 14.5f) < 0.05f })
+        assertTrue(mergedColor0.cachedStitches.any { it.kind == StitchKind.TRIM && kotlin.math.abs(it.x - 18.0f) < 0.05f })
+        assertTrue(mergedColor0.cachedStitches.any { kotlin.math.abs(it.x - 25.5f) < 0.05f })
+        assertEquals(1, cleanedDoc.objects[1].colorIndex)
+    }
+
+    @Test
+    fun viewModelShortJumpRemovalSupportsUndoZoom2000AndLargeFileSpeed() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+
+        // 1. 2000% Zoom Presets & Clamping
+        vm.setZoomPercent(2000)
+        assertEquals(20.0f, vm.uiState.value.zoom, 0.001f)
+        vm.setZoomPercent(5000)
+        assertEquals(20.0f, vm.uiState.value.zoom, 0.001f)
+        vm.setZoomPercent(1)
+        assertEquals(0.05f, vm.uiState.value.zoom, 0.001f)
+
+        // 2. Large 12,000-stitch RawStitchBlock with embedded short & long jumps
+        val largeStitches = ArrayList<StitchPoint>(12_000)
+        var x = -40f
+        var y = -30f
+        for (i in 0 until 11_990) {
+            if (i % 20 == 0) {
+                x = -40f
+                y += 0.45f
+            } else {
+                x += 1.5f
+            }
+            val kind = when {
+                i % 500 == 103 -> StitchKind.JUMP // short 3.0mm jump span inside row
+                i == 2505 -> {
+                    x += 10.0f
+                    StitchKind.JUMP // long >= 11.5mm jump
+                }
+                else -> StitchKind.NORMAL
+            }
+            largeStitches.add(StitchPoint(x, y, kind, 0))
+        }
+        val hugeObj = EmbroideryObject(
+            id = "huge_12k",
+            name = "Huge 12K",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(largeStitches.map { PointMm(it.x, it.y) }),
+            params = StitchParams(),
+            cachedStitches = largeStitches
+        )
+        val largeDoc = SampleDesigns.createBlankDesign(1).copy(objects = listOf(hugeObj))
+        val shortJumpCountBefore = largeStitches.count { it.kind == StitchKind.JUMP } - 1
+        assertTrue(shortJumpCountBefore >= 10)
+
+        vm.newBlankDesignTab()
+        vm.loadDocumentForTest(largeDoc)
+        val initialNormalCount = largeDoc.totalStitches
+        assertEquals(largeStitches.count { it.kind == StitchKind.NORMAL }, initialNormalCount)
+        assertEquals(initialNormalCount, vm.uiState.value.activeDoc.totalStitches)
+        assertEquals(largeStitches.size, vm.uiState.value.activeDoc.objects.first().cachedStitches.size)
+        assertEquals(1, vm.uiState.value.activeDoc.colorStops)
+
+        val tStart = System.nanoTime()
+        vm.removeShortJumps(wholeDesign = true, maxJumpDistanceMm = 5.0f)
+        val elapsedMs = (System.nanoTime() - tStart) / 1_000_000L
+        assertTrue("Short jump removal on 12k stitches should be fast (<1500ms), took ${elapsedMs}ms", elapsedMs < 1500L)
+
+        val afterRawCount = vm.uiState.value.activeDoc.objects.first().cachedStitches.size
+        assertTrue("Short jumps should be removed ($afterRawCount < ${largeStitches.size})", afterRawCount < largeStitches.size)
+        assertEquals(initialNormalCount, vm.uiState.value.activeDoc.totalStitches)
+        // Only the 1 long jump remains
+        assertEquals(1, vm.uiState.value.activeDoc.objects.first().cachedStitches.count { it.kind == StitchKind.JUMP })
+
+        // Undo restores all original stitches and short jumps
+        vm.undo()
+        assertEquals(largeStitches.size, vm.uiState.value.activeDoc.objects.first().cachedStitches.size)
+        assertEquals(initialNormalCount, vm.uiState.value.activeDoc.totalStitches)
     }
 }

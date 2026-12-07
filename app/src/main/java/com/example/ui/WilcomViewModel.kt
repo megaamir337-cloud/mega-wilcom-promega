@@ -109,6 +109,7 @@ data class WilcomUiState(
     val autoInnerInsetMm: Float? = null,
     val activeOuterClipBoundsMm: RectMm? = null,
     val activeInnerSelection: DesignAutoInnerSelection? = null,
+    val manualContourPoints: List<PointMm> = emptyList(),
     val statusMessage: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false
@@ -165,6 +166,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 draftPoints = emptyList(),
                 draftColumnPairs = emptyList(),
                 pendingLeftPoint = null,
+                manualContourPoints = emptyList(),
                 statusMessage = if (next) {
                     if (ar) "🔒 تم قفل التعديل — حرّك وكبّر الرسمة براحتك بدون تغيير الغرز"
                     else "🔒 Edit Lock ON — pan & zoom freely without altering stitches"
@@ -179,7 +181,15 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     private fun pushUndo(doc: DesignDocument) {
         val stack = undoStacks.getOrPut(doc.id) { ArrayDeque() }
         stack.addLast(doc)
-        if (stack.size > 40) stack.removeFirst()
+        val maxEntries = when {
+            doc.totalStitches > 80_000 -> 8
+            doc.totalStitches > 30_000 -> 15
+            doc.totalStitches > 10_000 -> 25
+            else -> 40
+        }
+        while (stack.size > maxEntries) {
+            stack.removeFirst()
+        }
         redoStacks[doc.id]?.clear()
     }
 
@@ -248,6 +258,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 draftPoints = emptyList(),
                 draftColumnPairs = emptyList(),
                 pendingLeftPoint = null,
+                manualContourPoints = emptyList(),
                 measureStart = null,
                 measureEnd = null
             )
@@ -311,7 +322,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 selectedObjectIds = emptySet(),
                 activeOuterClipBoundsMm = null,
-                activeInnerSelection = null
+                activeInnerSelection = null,
+                manualContourPoints = emptyList()
             )
         }
     }
@@ -334,7 +346,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setZoomAndPan(zoom: Float, panMm: PointMm) {
-        val safeZoom = if (zoom.isFinite()) zoom.coerceIn(0.05f, 18.0f) else 1.0f
+        val safeZoom = if (zoom.isFinite()) zoom.coerceIn(0.05f, 20.0f) else 1.0f
         val safePan = if (panMm.x.isFinite() && panMm.y.isFinite()) panMm else PointMm(0f, 0f)
         _uiState.update {
             it.copy(
@@ -347,7 +359,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     fun zoomIn() = setZoomAndPan(_uiState.value.zoom * 1.35f, _uiState.value.panMm)
     fun zoomOut() = setZoomAndPan(_uiState.value.zoom / 1.35f, _uiState.value.panMm)
     fun zoom100() = setZoomAndPan(1.0f, PointMm(0f, 0f))
-    fun setZoomPercent(percent: Int) = setZoomAndPan(percent.coerceIn(5, 1800) / 100f, _uiState.value.panMm)
+    fun setZoomPercent(percent: Int) = setZoomAndPan(percent.coerceIn(5, 2000) / 100f, _uiState.value.panMm)
 
     fun zoomToRect(
         p1Mm: PointMm,
@@ -364,12 +376,12 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val boxW = abs(p2Mm.x - p1Mm.x)
         val boxH = abs(p2Mm.y - p1Mm.y)
         if (boxW < 2f || boxH < 2f || viewportWidthPx <= 0f || viewportHeightPx <= 0f || basePxPerMm <= 0f) {
-            val z = (_uiState.value.zoom * 1.55f).coerceIn(0.05f, 18.0f)
+            val z = (_uiState.value.zoom * 1.55f).coerceIn(0.05f, 20.0f)
             setZoomAndPan(z, PointMm(-p1Mm.x, -p1Mm.y))
             return
         }
         val fitScalePx = min(viewportWidthPx * 0.85f / boxW, viewportHeightPx * 0.85f / boxH)
-        val targetZoom = (fitScalePx / basePxPerMm).coerceIn(0.05f, 18.0f)
+        val targetZoom = (fitScalePx / basePxPerMm).coerceIn(0.05f, 20.0f)
         val cx = (p1Mm.x + p2Mm.x) * 0.5f
         val cy = (p1Mm.y + p2Mm.y) * 0.5f
         setZoomAndPan(targetZoom, PointMm(-cx, -cy))
@@ -386,7 +398,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             (viewportWidthPx * 0.84f) / targetW,
             (viewportHeightPx * 0.82f) / targetH
         )
-        val fitZoom = (fitScalePx / lastBasePxPerMm.coerceAtLeast(1f)).coerceIn(0.05f, 18.0f)
+        val fitZoom = (fitScalePx / lastBasePxPerMm.coerceAtLeast(1f)).coerceIn(0.05f, 20.0f)
         val cx = if (!hasObjs) 0f else b.centerX
         val cy = if (!hasObjs) 0f else b.centerY
         setZoomAndPan(fitZoom, PointMm(-cx, -cy))
@@ -438,7 +450,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 ) ToolMode.SELECT else it.activeTool,
                 draftPoints = emptyList(),
                 draftColumnPairs = emptyList(),
-                pendingLeftPoint = null
+                pendingLeftPoint = null,
+                manualContourPoints = emptyList()
             )
         }
     }
@@ -742,67 +755,147 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
-        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
+        if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
     }
 
     fun rotateSelected(deltaDeg: Float, pivot: PointMm? = null, recordUndo: Boolean = true) {
         if (!guardEditUnlocked()) return
         val state = _uiState.value
+        val ar = state.arabicUi
+        val doc = state.activeDoc
         val ids = state.selectedObjectIds
-        updateActiveDoc(recordUndo = recordUndo) { doc ->
-            val targets = if (ids.isNotEmpty()) {
-                doc.objects.filter { it.id in ids && !it.locked }
-            } else {
-                doc.objects.filter { it.visible && !it.locked }
-            }
-            if (targets.isEmpty()) return@updateActiveDoc doc
-            val sharedPivot = pivot ?: StitchEngine.boundsOfObjects(targets).center
-            val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
-            doc.copy(
-                objects = doc.objects.map { obj ->
-                    if (obj.id in targetIds) {
-                        StitchEngine.rotateObjectPreservingStitches(obj, deltaDeg, sharedPivot)
-                    } else obj
-                }
-            )
+        val targets = if (ids.isNotEmpty()) {
+            doc.objects.filter { it.id in ids && !it.locked }
+        } else {
+            doc.objects.filter { it.visible && !it.locked }
         }
-        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
+        if (targets.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "لا توجد عناصر قابلة للتدوير" else "No unlocked objects to rotate")
+            }
+            return
+        }
+        val stitchLoad = targets.sumOf { it.cachedStitches.size }
+        if (!recordUndo || stitchLoad <= 15_000) {
+            updateActiveDoc(recordUndo = recordUndo) { curDoc ->
+                val curTargets = if (ids.isNotEmpty()) {
+                    curDoc.objects.filter { it.id in ids && !it.locked }
+                } else {
+                    curDoc.objects.filter { it.visible && !it.locked }
+                }
+                if (curTargets.isEmpty()) return@updateActiveDoc curDoc
+                val sharedPivot = pivot ?: StitchEngine.boundsOfObjects(curTargets).center
+                val targetIds = curTargets.mapTo(HashSet(curTargets.size)) { it.id }
+                curDoc.copy(
+                    objects = curDoc.objects.map { obj ->
+                        if (obj.id in targetIds) {
+                            StitchEngine.rotateObjectPreservingStitches(obj, deltaDeg, sharedPivot)
+                        } else obj
+                    }
+                )
+            }
+            if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val sharedPivot = pivot ?: StitchEngine.boundsOfObjects(targets).center
+                val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
+                val rotated = doc.copy(
+                    objects = doc.objects.map { obj ->
+                        if (obj.id in targetIds) {
+                            StitchEngine.rotateObjectPreservingStitches(obj, deltaDeg, sharedPivot)
+                        } else obj
+                    }
+                )
+                withContext(Dispatchers.Main) {
+                    updateActiveDoc(recordUndo = true) { rotated }
+                    if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
+                }
+            }
+        }
     }
 
     fun mirrorSelected(horizontal: Boolean) {
         if (!guardEditUnlocked()) return
-        val ids = _uiState.value.selectedObjectIds
-        updateActiveDoc { doc ->
-            val targets = if (ids.isNotEmpty()) {
-                doc.objects.filter { it.id in ids && !it.locked }
-            } else {
-                doc.objects.filter { it.visible && !it.locked }
-            }
-            if (targets.isEmpty()) return@updateActiveDoc doc
-            val sharedPivot = StitchEngine.boundsOfObjects(targets).center
-            val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
-            doc.copy(
-                objects = doc.objects.map { obj ->
-                    if (obj.id in targetIds) {
-                        StitchEngine.mirrorObjectPreservingStitches(obj, horizontal, sharedPivot)
-                    } else obj
-                }
-            )
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val doc = state.activeDoc
+        val ids = state.selectedObjectIds
+        val targets = if (ids.isNotEmpty()) {
+            doc.objects.filter { it.id in ids && !it.locked }
+        } else {
+            doc.objects.filter { it.visible && !it.locked }
         }
-        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
+        if (targets.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "لا توجد عناصر قابلة للقلب" else "No unlocked objects to mirror")
+            }
+            return
+        }
+        val stitchLoad = targets.sumOf { it.cachedStitches.size }
+        if (stitchLoad <= 15_000) {
+            updateActiveDoc { curDoc ->
+                val sharedPivot = StitchEngine.boundsOfObjects(targets).center
+                val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
+                curDoc.copy(
+                    objects = curDoc.objects.map { obj ->
+                        if (obj.id in targetIds) {
+                            StitchEngine.mirrorObjectPreservingStitches(obj, horizontal, sharedPivot)
+                        } else obj
+                    }
+                )
+            }
+            if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val sharedPivot = StitchEngine.boundsOfObjects(targets).center
+                val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
+                val mirrored = doc.copy(
+                    objects = doc.objects.map { obj ->
+                        if (obj.id in targetIds) {
+                            StitchEngine.mirrorObjectPreservingStitches(obj, horizontal, sharedPivot)
+                        } else obj
+                    }
+                )
+                withContext(Dispatchers.Main) {
+                    updateActiveDoc { mirrored }
+                    if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
+                }
+            }
+        }
     }
 
     fun alignSelectedToHoop() {
         if (!guardEditUnlocked()) return
-        val ids = _uiState.value.selectedObjectIds
-        if (ids.isEmpty()) return
-        val selected = _uiState.value.activeDoc.objects.filter { it.id in ids && !it.locked }
-        if (selected.isEmpty()) return
-        val allPts = selected.flatMap { it.cachedStitches }
-        if (allPts.isEmpty()) return
-        val cx = (allPts.minOf { it.x } + allPts.maxOf { it.x }) * 0.5f
-        val cy = (allPts.minOf { it.y } + allPts.maxOf { it.y }) * 0.5f
-        translateSelected(-cx, -cy, recordUndo = true)
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val ids = state.selectedObjectIds
+        val selected = if (ids.isNotEmpty()) {
+            state.activeDoc.objects.filter { it.id in ids && !it.locked }
+        } else {
+            state.activeDoc.objects.filter { it.visible && !it.locked }
+        }
+        if (selected.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "لا توجد عناصر قابلة للتوسيط" else "No unlocked objects to center")
+            }
+            return
+        }
+        val b = StitchEngine.boundsOfObjects(selected)
+        if (b.width <= 0f && b.height <= 0f && selected.all { it.cachedStitches.isEmpty() }) return
+        if (ids.isEmpty()) {
+            updateActiveDoc(recordUndo = true) { doc ->
+                doc.copy(
+                    objects = doc.objects.map { obj ->
+                        if (obj.visible && !obj.locked) StitchEngine.translateObjectFast(obj, -b.centerX, -b.centerY) else obj
+                    }
+                )
+            }
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "تم توسيط التصميم في مركز الطارة (0,0)" else "Centered design to hoop (0,0)")
+            }
+        } else {
+            translateSelected(-b.centerX, -b.centerY, recordUndo = true)
+        }
     }
 
     fun updateReshapeNode(objId: String, isRailB: Boolean, nodeIndex: Int, newPoint: PointMm) {
@@ -843,8 +936,21 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateSelectedStitchParams(transform: (StitchParams) -> StitchParams) {
         if (!guardEditUnlocked()) return
-        val ids = _uiState.value.selectedObjectIds
-        if (ids.isEmpty()) return
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val ids = state.selectedObjectIds
+        if (ids.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) {
+                        "حدد جزءاً أو كائناً أولاً لتعديل غرزته — أو استخدم «أدوات ويلكم» للتحويل السريع لكامل التصميم"
+                    } else {
+                        "Select an object first to edit stitch parameters, or use Wilcom Pro Quick Convert"
+                    }
+                )
+            }
+            return
+        }
         updateActiveDoc { doc ->
             doc.copy(
                 objects = doc.objects.map { obj ->
@@ -854,7 +960,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
-        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
+        if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
     }
 
     fun updateSelectedExactSize(targetW: Float, targetH: Float, targetCx: Float, targetCy: Float) {
@@ -879,7 +985,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
-        if (_uiState.value.activeInnerSelection != null) refreshAutoInnerSelection(clearClip = true)
+        if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
     }
 
     // --- Sequence / Color-Object List Operations ---
@@ -910,9 +1016,16 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     fun duplicateSelected() {
         if (!guardEditUnlocked()) return
-        val ids = _uiState.value.selectedObjectIds
-        if (ids.isEmpty()) return
-        val dupes = _uiState.value.activeDoc.objects.filter { it.id in ids }.map { obj ->
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val ids = state.selectedObjectIds
+        if (ids.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "حدد كائناً أولاً لتكراره" else "Select an object first to duplicate")
+            }
+            return
+        }
+        val dupes = state.activeDoc.objects.filter { it.id in ids }.map { obj ->
             StitchEngine.regenerate(
                 obj.copy(
                     id = UUID.randomUUID().toString(),
@@ -927,23 +1040,35 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun copySelected() {
-        val ids = _uiState.value.selectedObjectIds
-        val items = _uiState.value.activeDoc.objects.filter { it.id in ids }
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val ids = state.selectedObjectIds
+        val items = state.activeDoc.objects.filter { it.id in ids }
         if (items.isNotEmpty()) {
-            val ar = _uiState.value.arabicUi
             _uiState.update {
                 it.copy(
                     clipboard = items,
                     statusMessage = if (ar) "تم نسخ ${items.size} عنصر" else "Copied ${items.size} object(s)"
                 )
             }
+        } else {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "حدد كائناً أولاً للنسخ" else "Select an object first to copy")
+            }
         }
     }
 
     fun pasteClipboard() {
         if (!guardEditUnlocked()) return
-        val clip = _uiState.value.clipboard
-        if (clip.isEmpty()) return
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val clip = state.clipboard
+        if (clip.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "الحافظة فارغة — انسخ كائناً أولاً" else "Clipboard is empty — copy an object first")
+            }
+            return
+        }
         val pasted = clip.map { obj ->
             StitchEngine.regenerate(
                 obj.copy(
@@ -961,12 +1086,17 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteSelected() {
         if (!guardEditUnlocked()) return
         val ids = _uiState.value.selectedObjectIds
-        if (ids.isEmpty()) return
+        val ar = _uiState.value.arabicUi
+        if (ids.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "حدد جزءاً أو كائناً أولاً للحذف" else "Select an object first to delete")
+            }
+            return
+        }
         updateActiveDoc { doc ->
             doc.copy(objects = doc.objects.filterNot { it.id in ids && !it.locked })
         }
         val state = _uiState.value
-        val ar = state.arabicUi
         val atLast = state.activeDoc.startEndMode == StartEndMode.AT_LAST_STITCH
         _uiState.update {
             it.copy(
@@ -1096,32 +1226,52 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     fun breakApartIntoParts() {
         if (!guardEditUnlocked()) return
-        val doc = _uiState.value.activeDoc
-        val ar = _uiState.value.arabicUi
-        val targetIds = _uiState.value.selectedObjectIds
-        var splitCount = 0
-        val broken = doc.objects.flatMap { obj ->
-            if (!obj.locked && (targetIds.isEmpty() || obj.id in targetIds)) {
-                val parts = StitchEngine.splitObjectIntoJumpParts(obj, jumpGapMm = 4.5f, arabicUi = ar)
-                if (parts.size > 1) splitCount += parts.size
-                parts
+        val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
+        val ar = snapshot.arabicUi
+        val targetIds = snapshot.selectedObjectIds
+        val stitchLoad = doc.objects.filter { !it.locked && (targetIds.isEmpty() || it.id in targetIds) }
+            .sumOf { it.cachedStitches.size }
+        fun applyResult(broken: List<EmbroideryObject>, splitCount: Int) {
+            if (splitCount > 0) {
+                updateActiveDoc { cur -> cur.copy(objects = broken) }
+                _uiState.update {
+                    it.copy(
+                        selectedObjectIds = emptySet(),
+                        statusMessage = if (ar) "تم فك الأجزاء المنفصلة إلى $splitCount جزءاً" else "Separated into $splitCount independent parts"
+                    )
+                }
             } else {
-                listOf(obj)
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (ar) "اسحب مربعاً بأداة «تحديد جزء» لفصل أي منطقة يدوياً" else "Drag a box with Select Part tool to isolate any region"
+                    )
+                }
             }
         }
-        if (splitCount > 0) {
-            updateActiveDoc { cur -> cur.copy(objects = broken) }
-            _uiState.update {
-                it.copy(
-                    selectedObjectIds = emptySet(),
-                    statusMessage = if (ar) "تم فك الأجزاء المنفصلة إلى $splitCount جزءاً" else "Separated into $splitCount independent parts"
-                )
+        if (stitchLoad <= 15_000) {
+            var splitCount = 0
+            val broken = doc.objects.flatMap { obj ->
+                if (!obj.locked && (targetIds.isEmpty() || obj.id in targetIds)) {
+                    val parts = StitchEngine.splitObjectIntoJumpParts(obj, jumpGapMm = 4.5f, arabicUi = ar)
+                    if (parts.size > 1) splitCount += parts.size
+                    parts
+                } else listOf(obj)
             }
+            applyResult(broken, splitCount)
         } else {
-            _uiState.update {
-                it.copy(
-                    statusMessage = if (ar) "اسحب مربعاً بأداة «تحديد جزء» لفصل أي منطقة يدوياً" else "Drag a box with Select Part tool to isolate any region"
-                )
+            viewModelScope.launch(Dispatchers.Default) {
+                var splitCount = 0
+                val broken = doc.objects.flatMap { obj ->
+                    if (!obj.locked && (targetIds.isEmpty() || obj.id in targetIds)) {
+                        val parts = StitchEngine.splitObjectIntoJumpParts(obj, jumpGapMm = 4.5f, arabicUi = ar)
+                        if (parts.size > 1) splitCount += parts.size
+                        parts
+                    } else listOf(obj)
+                }
+                withContext(Dispatchers.Main) {
+                    applyResult(broken, splitCount)
+                }
             }
         }
     }
@@ -1177,23 +1327,49 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setFabricPreset(fabricId: String) {
         val preset = ThreadCatalog.fabricById(fabricId)
-        updateActiveDoc { doc ->
-            doc.copy(
-                fabricId = fabricId,
-                objects = doc.objects.map { obj ->
-                    if (!obj.locked) {
-                        StitchEngine.regenerate(
-                            obj.copy(
-                                params = obj.params.copy(
-                                    pullCompMm = preset.pullCompMm,
-                                    underlay1 = preset.underlay1,
-                                    underlay2 = preset.underlay2
+        val snapshot = _uiState.value.activeDoc
+        val stitchLoad = snapshot.objects.filter { !it.locked }.sumOf { it.cachedStitches.size }
+        if (stitchLoad <= 15_000) {
+            updateActiveDoc { doc ->
+                doc.copy(
+                    fabricId = fabricId,
+                    objects = doc.objects.map { obj ->
+                        if (!obj.locked) {
+                            StitchEngine.regenerate(
+                                obj.copy(
+                                    params = obj.params.copy(
+                                        pullCompMm = preset.pullCompMm,
+                                        underlay1 = preset.underlay1,
+                                        underlay2 = preset.underlay2
+                                    )
                                 )
                             )
-                        )
-                    } else obj
+                        } else obj
+                    }
+                )
+            }
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val updated = snapshot.copy(
+                    fabricId = fabricId,
+                    objects = snapshot.objects.map { obj ->
+                        if (!obj.locked) {
+                            StitchEngine.regenerate(
+                                obj.copy(
+                                    params = obj.params.copy(
+                                        pullCompMm = preset.pullCompMm,
+                                        underlay1 = preset.underlay1,
+                                        underlay2 = preset.underlay2
+                                    )
+                                )
+                            )
+                        } else obj
+                    }
+                )
+                withContext(Dispatchers.Main) {
+                    updateActiveDoc { updated }
                 }
-            )
+            }
         }
     }
 
@@ -1212,6 +1388,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 selectedObjectIds = emptySet(),
                 activeOuterClipBoundsMm = null,
                 activeInnerSelection = null,
+                manualContourPoints = emptyList(),
                 canUndo = false,
                 canRedo = false
             )
@@ -1228,11 +1405,33 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 selectedObjectIds = emptySet(),
                 activeOuterClipBoundsMm = null,
                 activeInnerSelection = null,
+                manualContourPoints = emptyList(),
                 canUndo = false,
                 canRedo = false
             )
         }
         zoomToFit(floral)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun loadDocumentForTest(doc: DesignDocument) {
+        autoInnerJob?.cancel()
+        undoStacks.remove(doc.id)
+        redoStacks.remove(doc.id)
+        val synced = StitchEngine.syncStartEndAnchors(doc)
+        _uiState.update { state ->
+            val newTabs = state.tabs.toMutableList()
+            newTabs[state.activeTabIndex] = synced
+            state.copy(
+                tabs = newTabs,
+                selectedObjectIds = emptySet(),
+                activeOuterClipBoundsMm = null,
+                activeInnerSelection = null,
+                manualContourPoints = emptyList(),
+                canUndo = false,
+                canRedo = false
+            )
+        }
     }
 
     fun switchTab(index: Int) {
@@ -1245,6 +1444,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     selectedObjectIds = emptySet(),
                     activeOuterClipBoundsMm = null,
                     activeInnerSelection = null,
+                    manualContourPoints = emptyList(),
                     canUndo = undoStacks[doc.id]?.isNotEmpty() == true,
                     canRedo = redoStacks[doc.id]?.isNotEmpty() == true
                 )
@@ -1264,7 +1464,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 activeTabIndex = nextIdx,
                 selectedObjectIds = emptySet(),
                 activeOuterClipBoundsMm = null,
-                activeInnerSelection = null
+                activeInnerSelection = null,
+                manualContourPoints = emptyList()
             )
         }
     }
@@ -1298,7 +1499,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                         activeTabIndex = existing,
                         selectedObjectIds = emptySet(),
                         activeOuterClipBoundsMm = null,
-                        activeInnerSelection = null
+                        activeInnerSelection = null,
+                        manualContourPoints = emptyList()
                     )
                 } else {
                     state.copy(
@@ -1306,7 +1508,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                         activeTabIndex = state.tabs.size,
                         selectedObjectIds = emptySet(),
                         activeOuterClipBoundsMm = null,
-                        activeInnerSelection = null
+                        activeInnerSelection = null,
+                        manualContourPoints = emptyList()
                     )
                 }
             }
@@ -2295,7 +2498,10 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun scrubSlowRedraw(index: Int) {
-        val total = allVisibleStitches().size
+        var total = 0
+        for (obj in _uiState.value.activeDoc.objects) {
+            if (obj.visible) total += obj.cachedStitches.size
+        }
         _uiState.update {
             it.copy(slowRedraw = it.slowRedraw.copy(currentStitchIndex = index.coerceIn(0, total)))
         }
@@ -2305,13 +2511,18 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(slowRedraw = it.slowRedraw.copy(speedSpm = spm.coerceIn(120, 2400))) }
     }
 
-    private fun allVisibleStitches(): List<StitchPoint> =
-        _uiState.value.activeDoc.objects.filter { it.visible }.flatMap { it.cachedStitches }
+    private fun computeVisibleStitchCount(doc: DesignDocument): Int {
+        var sum = 0
+        for (obj in doc.objects) {
+            if (obj.visible) sum += obj.cachedStitches.size
+        }
+        return sum
+    }
 
-    private fun slowRedrawTransitionIndices(doc: DesignDocument): Set<Int> {
+    private fun slowRedrawTransitionIndices(doc: DesignDocument): List<Int> {
         val visible = doc.objects.filter { it.visible && it.cachedStitches.isNotEmpty() }
-        if (visible.isEmpty()) return emptySet()
-        val boundaries = mutableSetOf<Int>()
+        if (visible.isEmpty()) return emptyList()
+        val boundaries = ArrayList<Int>()
         var offset = 0
         var prevObj: EmbroideryObject? = null
         for (curObj in visible) {
@@ -2342,11 +2553,22 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         playbackJob?.cancel()
         playbackJob = viewModelScope.launch {
             var lastPausingBoundary = -1
+            var cachedObjectsRef: List<EmbroideryObject>? = null
+            var cachedTrimFlag: Boolean? = null
+            var cachedTotal = 0
+            var cachedTransitions: List<Int> = emptyList()
             while (true) {
                 val state = _uiState.value
                 val sr = state.slowRedraw
                 if (!sr.active || !sr.isPlaying) break
-                val total = allVisibleStitches().size
+                val doc = state.activeDoc
+                if (cachedObjectsRef !== doc.objects || cachedTrimFlag != doc.trimOnColorChange) {
+                    cachedObjectsRef = doc.objects
+                    cachedTrimFlag = doc.trimOnColorChange
+                    cachedTotal = computeVisibleStitchCount(doc)
+                    cachedTransitions = slowRedrawTransitionIndices(doc)
+                }
+                val total = cachedTotal
                 if (total == 0 || sr.currentStitchIndex >= total) {
                     _uiState.update {
                         it.copy(slowRedraw = it.slowRedraw.copy(isPlaying = false, currentStitchIndex = total))
@@ -2354,11 +2576,15 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     break
                 }
                 val step = max(1, sr.speedSpm / 60)
-                val transitions = slowRedrawTransitionIndices(state.activeDoc)
                 val curIdx = sr.currentStitchIndex
                 val rawNext = (curIdx + step).coerceAtMost(total)
-                val crossedBoundary = transitions.firstOrNull { b ->
-                    b > curIdx && b <= rawNext && b != lastPausingBoundary
+                var crossedBoundary: Int? = null
+                for (b in cachedTransitions) {
+                    if (b > curIdx && b <= rawNext && b != lastPausingBoundary) {
+                        crossedBoundary = b
+                        break
+                    }
+                    if (b > rawNext) break
                 }
                 val nextIndex = crossedBoundary ?: rawNext
                 _uiState.update {
@@ -2393,23 +2619,94 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun inspectShortJumps(wholeDesign: Boolean, thresholdMm: Float): StitchEngine.JumpInspectionStats {
+        val snapshot = _uiState.value
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        return StitchEngine.inspectShortJumps(
+            doc = snapshot.activeDoc,
+            targetIds = targetIds,
+            maxJumpDistanceMm = thresholdMm
+        )
+    }
+
+    fun removeShortJumps(wholeDesign: Boolean, maxJumpDistanceMm: Float) {
+        if (!guardEditUnlocked()) return
+        val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
+        val ar = snapshot.arabicUi
+        val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+
+        fun applyStats(stats: StitchEngine.ShortJumpRemovalStats) {
+            if (stats.totalRemoved > 0) {
+                updateActiveDoc { stats.doc }
+            }
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (stats.totalRemoved > 0) {
+                        if (ar) {
+                            "تم حذف ${stats.totalRemoved} جامب قصير (< ${"%.1f".format(maxJumpDistanceMm)} مم) • الإبقاء على ${stats.preservedLongJumps} جامب طويل و ${stats.preservedColorTrims} قص"
+                        } else {
+                            "Removed ${stats.totalRemoved} short jumps (< ${"%.1f".format(maxJumpDistanceMm)} mm) • Kept ${stats.preservedLongJumps} long jumps & ${stats.preservedColorTrims} trims"
+                        }
+                    } else {
+                        if (ar) {
+                            "لا توجد أوامر جامب قصيرة أقل من ${"%.1f".format(maxJumpDistanceMm)} مم (تم الحفاظ على الجامب الطويل والقصات)"
+                        } else {
+                            "No short jumps under ${"%.1f".format(maxJumpDistanceMm)} mm found (long jumps & trims preserved)"
+                        }
+                    }
+                )
+            }
+        }
+
+        val stitchLoad = computeVisibleStitchCount(doc)
+        if (stitchLoad <= 15_000) {
+            val stats = StitchEngine.removeShortJumps(
+                doc = doc,
+                maxJumpDistanceMm = maxJumpDistanceMm,
+                targetIds = targetIds
+            )
+            applyStats(stats)
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val stats = StitchEngine.removeShortJumps(
+                    doc = doc,
+                    maxJumpDistanceMm = maxJumpDistanceMm,
+                    targetIds = targetIds
+                )
+                withContext(Dispatchers.Main) {
+                    applyStats(stats)
+                }
+            }
+        }
+    }
+
     fun applyClosestJoin(wholeDesign: Boolean, keepColorGrouping: Boolean = true) {
         if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
-        updateActiveDoc { doc ->
-            StitchEngine.applyClosestJoin(doc, targetIds = targetIds, keepColorGrouping = keepColorGrouping)
+        fun finishJoin(nextDoc: DesignDocument) {
+            updateActiveDoc { nextDoc }
+            _uiState.update {
+                it.copy(
+                    view = it.view.copy(showConnectors = true, showStartEndMarkers = true),
+                    statusMessage = if (ar) {
+                        "تم تطبيق أقرب نقطة توصيل (Closest Join) لتقليل القفزات بين الأجزاء"
+                    } else {
+                        "Applied Closest Join across objects"
+                    }
+                )
+            }
         }
-        _uiState.update {
-            it.copy(
-                view = it.view.copy(showConnectors = true, showStartEndMarkers = true),
-                statusMessage = if (ar) {
-                    "تم تطبيق أقرب نقطة توصيل (Closest Join) لتقليل القفزات بين الأجزاء"
-                } else {
-                    "Applied Closest Join across objects"
-                }
-            )
+        if (computeVisibleStitchCount(doc) <= 15_000) {
+            finishJoin(StitchEngine.applyClosestJoin(doc, targetIds = targetIds, keepColorGrouping = keepColorGrouping))
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val joined = StitchEngine.applyClosestJoin(doc, targetIds = targetIds, keepColorGrouping = keepColorGrouping)
+                withContext(Dispatchers.Main) { finishJoin(joined) }
+            }
         }
     }
 
@@ -2511,66 +2808,101 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     fun autoFitDesignToHoop() {
         if (!guardEditUnlocked()) return
+        val doc = _uiState.value.activeDoc
         val ar = _uiState.value.arabicUi
-        updateActiveDoc { doc -> StitchEngine.autoFitToHoop(doc) }
-        val updated = _uiState.value.activeDoc
-        zoomToFit(updated)
-        val b = updated.bounds
-        _uiState.update {
-            it.copy(
-                view = it.view.copy(showHoop = true),
-                statusMessage = if (ar) {
-                    "ملاءمة داخل الطارة: ${"%.1f".format(b.width)} × ${"%.1f".format(b.height)} مم في المركز"
-                } else {
-                    "Auto Fit to Hoop: ${"%.1f".format(b.width)} × ${"%.1f".format(b.height)} mm"
-                }
-            )
+        fun finishFit(fitted: DesignDocument) {
+            updateActiveDoc { fitted }
+            val updated = _uiState.value.activeDoc
+            zoomToFit(updated)
+            val b = updated.bounds
+            _uiState.update {
+                it.copy(
+                    view = it.view.copy(showHoop = true),
+                    statusMessage = if (ar) {
+                        "ملاءمة داخل الطارة: ${"%.1f".format(b.width)} × ${"%.1f".format(b.height)} مم في المركز"
+                    } else {
+                        "Auto Fit to Hoop: ${"%.1f".format(b.width)} × ${"%.1f".format(b.height)} mm"
+                    }
+                )
+            }
+        }
+        if (computeVisibleStitchCount(doc) <= 15_000) {
+            finishFit(StitchEngine.autoFitToHoop(doc))
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val fitted = StitchEngine.autoFitToHoop(doc)
+                withContext(Dispatchers.Main) { finishFit(fitted) }
+            }
         }
     }
 
     fun connectPathsWithoutTrim(wholeDesign: Boolean, connectDifferentColors: Boolean = false) {
         if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
-        val stats = StitchEngine.connectPathsWithoutTrim(
-            doc = snapshot.activeDoc,
-            targetIds = targetIds,
-            connectDifferentColors = connectDifferentColors,
-            arabicUi = ar
-        )
-        updateActiveDoc { stats.doc }
-        _uiState.update {
-            it.copy(
-                view = it.view.copy(showConnectors = true),
-                statusMessage = if (ar) {
-                    "تم ربط المسارات بدون قص (إزالة ${stats.trimsChanged} مقص • ${stats.bridgesCount} جسر توصيل)"
-                } else {
-                    "Connected paths without trim (cleared ${stats.trimsChanged} trims, ${stats.bridgesCount} bridges)"
-                }
+        fun finishConnect(stats: StitchEngine.PathConnectStats) {
+            updateActiveDoc { stats.doc }
+            _uiState.update {
+                it.copy(
+                    view = it.view.copy(showConnectors = true),
+                    statusMessage = if (ar) {
+                        "تم ربط المسارات بدون قص (إزالة ${stats.trimsChanged} مقص • ${stats.bridgesCount} جسر توصيل)"
+                    } else {
+                        "Connected paths without trim (cleared ${stats.trimsChanged} trims, ${stats.bridgesCount} bridges)"
+                    }
+                )
+            }
+        }
+        if (computeVisibleStitchCount(doc) <= 15_000) {
+            finishConnect(
+                StitchEngine.connectPathsWithoutTrim(
+                    doc = doc,
+                    targetIds = targetIds,
+                    connectDifferentColors = connectDifferentColors,
+                    arabicUi = ar
+                )
             )
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val stats = StitchEngine.connectPathsWithoutTrim(
+                    doc = doc,
+                    targetIds = targetIds,
+                    connectDifferentColors = connectDifferentColors,
+                    arabicUi = ar
+                )
+                withContext(Dispatchers.Main) { finishConnect(stats) }
+            }
         }
     }
 
     fun restorePathsWithTrim(wholeDesign: Boolean) {
         if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
-        val stats = StitchEngine.restorePathsWithTrim(
-            doc = snapshot.activeDoc,
-            targetIds = targetIds
-        )
-        updateActiveDoc { stats.doc }
-        _uiState.update {
-            it.copy(
-                view = it.view.copy(showConnectors = true),
-                statusMessage = if (ar) {
-                    "تم إرجاع المسارات بالقص ✂ (تفعيل ${stats.trimsChanged} مقص • إزالة ${stats.bridgesCount} جسر توصيل)"
-                } else {
-                    "Restored trimmed paths ✂ (${stats.trimsChanged} trims enabled, ${stats.bridgesCount} bridges removed)"
-                }
-            )
+        fun finishRestore(stats: StitchEngine.PathConnectStats) {
+            updateActiveDoc { stats.doc }
+            _uiState.update {
+                it.copy(
+                    view = it.view.copy(showConnectors = true),
+                    statusMessage = if (ar) {
+                        "تم إرجاع المسارات بالقص ✂ (تفعيل ${stats.trimsChanged} مقص • إزالة ${stats.bridgesCount} جسر توصيل)"
+                    } else {
+                        "Restored trimmed paths ✂ (${stats.trimsChanged} trims enabled, ${stats.bridgesCount} bridges removed)"
+                    }
+                )
+            }
+        }
+        if (computeVisibleStitchCount(doc) <= 15_000) {
+            finishRestore(StitchEngine.restorePathsWithTrim(doc = doc, targetIds = targetIds))
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val stats = StitchEngine.restorePathsWithTrim(doc = doc, targetIds = targetIds)
+                withContext(Dispatchers.Main) { finishRestore(stats) }
+            }
         }
     }
 
@@ -2582,27 +2914,46 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (!guardEditUnlocked()) return
         val snapshot = _uiState.value
+        val doc = snapshot.activeDoc
         val ar = snapshot.arabicUi
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
-        updateActiveDoc { doc ->
-            StitchEngine.createOffsetOutlineBorder(
-                doc = doc,
-                targetIds = targetIds,
-                offsetMm = offsetMm,
-                isSatinBorder = isSatinBorder,
-                borderWidthMm = borderWidthMm,
-                colorIndex = snapshot.activeColorIndex,
-                arabicUi = ar
-            )
+        fun finishBorder(nextDoc: DesignDocument) {
+            updateActiveDoc { nextDoc }
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) {
+                        if (isSatinBorder) "تم إنشاء برواز تطريز ساتان حول التصميم" else "تم إنشاء برواز شنيط سلسلة (Offset Outline)"
+                    } else {
+                        if (isSatinBorder) "Created Satin Border around selection/design" else "Created Chain Offset Outline"
+                    }
+                )
+            }
         }
-        _uiState.update {
-            it.copy(
-                statusMessage = if (ar) {
-                    if (isSatinBorder) "تم إنشاء برواز تطريز ساتان حول التصميم" else "تم إنشاء برواز شنيط سلسلة (Offset Outline)"
-                } else {
-                    if (isSatinBorder) "Created Satin Border around selection/design" else "Created Chain Offset Outline"
-                }
+        if (computeVisibleStitchCount(doc) <= 15_000) {
+            finishBorder(
+                StitchEngine.createOffsetOutlineBorder(
+                    doc = doc,
+                    targetIds = targetIds,
+                    offsetMm = offsetMm,
+                    isSatinBorder = isSatinBorder,
+                    borderWidthMm = borderWidthMm,
+                    colorIndex = snapshot.activeColorIndex,
+                    arabicUi = ar
+                )
             )
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val nextDoc = StitchEngine.createOffsetOutlineBorder(
+                    doc = doc,
+                    targetIds = targetIds,
+                    offsetMm = offsetMm,
+                    isSatinBorder = isSatinBorder,
+                    borderWidthMm = borderWidthMm,
+                    colorIndex = snapshot.activeColorIndex,
+                    arabicUi = ar
+                )
+                withContext(Dispatchers.Main) { finishBorder(nextDoc) }
+            }
         }
     }
 
@@ -2777,7 +3128,163 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 activeInnerSelection = null,
-                activeOuterClipBoundsMm = null
+                activeOuterClipBoundsMm = null,
+                manualContourPoints = emptyList()
+            )
+        }
+    }
+
+    // --- Manual Contour Selection ("تحديد كونتور يدوي بإيدي مثل ويلكم") ---
+    fun addManualContourPoint(pt: PointMm) {
+        _uiState.update { st ->
+            st.copy(
+                activeInnerSelection = null,
+                manualContourPoints = st.manualContourPoints + pt
+            )
+        }
+    }
+
+    fun undoManualContourPoint() {
+        _uiState.update { st ->
+            if (st.manualContourPoints.isEmpty()) st
+            else st.copy(manualContourPoints = st.manualContourPoints.dropLast(1))
+        }
+    }
+
+    fun clearManualContourDraft() {
+        _uiState.update { st ->
+            st.copy(
+                manualContourPoints = emptyList(),
+                activeInnerSelection = null
+            )
+        }
+    }
+
+    fun startNewManualContour() {
+        autoInnerJob?.cancel()
+        _uiState.update { st ->
+            st.copy(
+                activeTool = ToolMode.MANUAL_CONTOUR,
+                activeInnerSelection = null,
+                activeOuterClipBoundsMm = null,
+                manualContourPoints = emptyList(),
+                statusMessage = if (st.arabicUi) {
+                    "ارسم الكونتور بإصبعك حول الشكل أو اضغط نقاطاً ثم تطبيق"
+                } else {
+                    "Trace contour with your finger or tap polygon points"
+                }
+            )
+        }
+    }
+
+    fun finishManualContourSelection(
+        pointsOverride: List<PointMm>? = null,
+        smoothFreehand: Boolean = false
+    ) {
+        val state = _uiState.value
+        val rawPoints = pointsOverride ?: state.manualContourPoints
+        val ar = state.arabicUi
+        if (rawPoints.size < 3) {
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) "ارسم 3 نقاط على الأقل أو مرّر إصبعك حول الجزء" else "Draw at least 3 contour points"
+                )
+            }
+            return
+        }
+
+        val doc = state.activeDoc
+        val totalVisibleStitches = doc.objects.filter { it.visible }.sumOf { it.cachedStitches.size }
+        autoInnerJob?.cancel()
+
+        val applyResult: (com.example.selection.DesignAutoInnerSelection?) -> Unit = { res ->
+            if (res == null) {
+                _uiState.update {
+                    it.copy(
+                        manualContourPoints = emptyList(),
+                        statusMessage = if (ar) "المسار صغير جداً — ارسم كونتور أوسع" else "Contour too small — trace a larger area"
+                    )
+                }
+            } else {
+                val matchedIds = res.objectSelections.map { s -> s.objectId }.toSet()
+                _uiState.update {
+                    it.copy(
+                        selectedObjectIds = matchedIds,
+                        activeOuterClipBoundsMm = null,
+                        activeInnerSelection = res,
+                        manualContourPoints = emptyList(),
+                        statusMessage = if (ar) {
+                            "كونتور يدوي: تم تحديد ${res.selectedStitchCount} غرزة بدقة"
+                        } else {
+                            "Manual Contour: ${res.selectedStitchCount} stitches selected"
+                        }
+                    )
+                }
+            }
+        }
+
+        if (totalVisibleStitches <= 25_000) {
+            val res = WilcomStudioAutoInnerEngine.applyManualContourForObjects(
+                objects = doc.objects,
+                rawContourMm = rawPoints,
+                selectedObjectIds = emptySet(),
+                smoothFreehand = smoothFreehand
+            )
+            applyResult(res)
+        } else {
+            autoInnerJob = viewModelScope.launch(Dispatchers.Default) {
+                val res = WilcomStudioAutoInnerEngine.applyManualContourForObjects(
+                    objects = doc.objects,
+                    rawContourMm = rawPoints,
+                    selectedObjectIds = emptySet(),
+                    smoothFreehand = smoothFreehand
+                )
+                withContext(Dispatchers.Main) {
+                    applyResult(res)
+                }
+            }
+        }
+    }
+
+    fun convertManualContourToTatamiFill() {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val inner = state.activeInnerSelection ?: return
+        val contour = inner.innerContoursMm.firstOrNull() ?: inner.innerPathMm
+        val openPoly = if (contour.size > 1 && contour.first() == contour.last()) contour.dropLast(1) else contour
+        if (openPoly.size < 3) return
+        val ar = state.arabicUi
+        val fabric = ThreadCatalog.fabricById(state.activeDoc.fabricId)
+        val newObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = UUID.randomUUID().toString(),
+                name = if (ar) "تعبئة كونتور يدوي" else "Manual Contour Fill",
+                toolLabel = if (ar) "كونتور يدوي" else "Manual Contour",
+                colorIndex = state.activeColorIndex,
+                geometry = ObjectGeometry.ClosedShape(openPoly),
+                params = StitchParams(
+                    stitchType = StitchType.TATAMI,
+                    stitchSpacingMm = fabric.defaultSpacingMm,
+                    pullCompMm = fabric.pullCompMm,
+                    underlay1 = fabric.underlay1,
+                    underlay2 = fabric.underlay2,
+                    tieInOut = true
+                ),
+                trimBeforeEntry = true
+            )
+        )
+        updateActiveDoc { cur -> cur.copy(objects = cur.objects + newObj) }
+        _uiState.update {
+            it.copy(
+                activeTool = ToolMode.SELECT,
+                selectedObjectIds = setOf(newObj.id),
+                activeInnerSelection = null,
+                activeOuterClipBoundsMm = null,
+                statusMessage = if (ar) {
+                    "تم تحويل الكونتور اليدوي إلى تعبئة تاتامي (${newObj.stitchCount} غرزة)"
+                } else {
+                    "Converted manual contour to Tatami fill (${newObj.stitchCount} st)"
+                }
             )
         }
     }
@@ -2794,6 +3301,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             state.selectedObjectIds
         }
         val innerRect = inner.innerBoundsMm
+        val manualContour = if (inner.isManualContour) {
+            inner.innerContoursMm.firstOrNull() ?: inner.innerPathMm
+        } else {
+            null
+        }
+        val openManualPoly = manualContour?.let {
+            if (it.size > 1 && it.first() == it.last()) it.dropLast(1) else it
+        }
         var partCounter = doc.objects.size + 1
         val newObjects = ArrayList<EmbroideryObject>(doc.objects.size + 4)
         val isolatedIds = LinkedHashSet<String>()
@@ -2803,8 +3318,32 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 newObjects.add(obj)
                 continue
             }
-            val partName = if (ar) "تحديد داخلي ${partCounter++}" else "Inner Part ${partCounter++}"
-            val extracted = StitchEngine.extractPartInRect(obj, innerRect, partName)
+            val normalStitches = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
+            val allInside = if (openManualPoly != null && openManualPoly.size >= 3) {
+                normalStitches.isNotEmpty() && normalStitches.all { st ->
+                    WilcomStudioAutoInnerEngine.isPointInPolygon(st.x, st.y, openManualPoly)
+                }
+            } else {
+                normalStitches.isNotEmpty() && normalStitches.all { st ->
+                    st.x in innerRect.left..innerRect.right && st.y in innerRect.top..innerRect.bottom
+                }
+            }
+            if (allInside) {
+                newObjects.add(obj)
+                isolatedIds.add(obj.id)
+                continue
+            }
+
+            val partName = if (ar) {
+                if (inner.isManualContour) "كونتور يدوي ${partCounter++}" else "تحديد داخلي ${partCounter++}"
+            } else {
+                if (inner.isManualContour) "Contour Part ${partCounter++}" else "Inner Part ${partCounter++}"
+            }
+            val extracted = if (openManualPoly != null && openManualPoly.size >= 3) {
+                StitchEngine.extractPartInContour(obj, openManualPoly, partName)
+            } else {
+                StitchEngine.extractPartInRect(obj, innerRect, partName)
+            }
             if (extracted != null) {
                 newObjects.addAll(extracted.remainingObjects)
                 newObjects.add(extracted.isolatedPart)
@@ -2825,13 +3364,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val isolatedCount = newObjects.filter { it.id in isolatedIds }.sumOf { it.stitchCount }
         _uiState.update {
             it.copy(
+                activeTool = if (inner.isManualContour) ToolMode.SELECT else it.activeTool,
                 selectedObjectIds = isolatedIds,
                 activeOuterClipBoundsMm = null,
                 activeInnerSelection = null,
                 statusMessage = if (ar) {
-                    "تم فصل الغرز الداخلية كجزء مستقل ($isolatedCount غرزة)"
+                    "تم فصل الجزء المحدد ($isolatedCount غرزة) — جاهز للتحريك والتعديل"
                 } else {
-                    "Isolated inner stitches ($isolatedCount st)"
+                    "Isolated selected contour ($isolatedCount st) — ready to move/edit"
                 }
             )
         }
@@ -2849,6 +3389,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             state.selectedObjectIds
         }
         val innerRect = inner.innerBoundsMm
+        val manualContour = if (inner.isManualContour) {
+            inner.innerContoursMm.firstOrNull() ?: inner.innerPathMm
+        } else {
+            null
+        }
+        val openManualPoly = manualContour?.let {
+            if (it.size > 1 && it.first() == it.last()) it.dropLast(1) else it
+        }
         val newObjects = ArrayList<EmbroideryObject>(doc.objects.size)
         var removedCount = 0
 
@@ -2857,7 +3405,26 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 newObjects.add(obj)
                 continue
             }
-            val extracted = StitchEngine.extractPartInRect(obj, innerRect, "RemovedInner")
+            val normalStitches = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
+            val allInside = if (openManualPoly != null && openManualPoly.size >= 3) {
+                normalStitches.isNotEmpty() && normalStitches.all { st ->
+                    WilcomStudioAutoInnerEngine.isPointInPolygon(st.x, st.y, openManualPoly)
+                }
+            } else {
+                normalStitches.isNotEmpty() && normalStitches.all { st ->
+                    st.x in innerRect.left..innerRect.right && st.y in innerRect.top..innerRect.bottom
+                }
+            }
+            if (allInside) {
+                removedCount += obj.stitchCount
+                continue
+            }
+
+            val extracted = if (openManualPoly != null && openManualPoly.size >= 3) {
+                StitchEngine.extractPartInContour(obj, openManualPoly, "RemovedContour")
+            } else {
+                StitchEngine.extractPartInRect(obj, innerRect, "RemovedInner")
+            }
             if (extracted != null) {
                 removedCount += extracted.isolatedPart.stitchCount
                 newObjects.addAll(extracted.remainingObjects)
@@ -2868,7 +3435,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
         if (removedCount == 0) {
             _uiState.update {
-                it.copy(statusMessage = if (ar) "لا توجد غرز قابلة للحذف داخل التحديد" else "No editable stitches inside inner frame")
+                it.copy(statusMessage = if (ar) "لا توجد غرز قابلة للحذف داخل التحديد" else "No editable stitches inside contour")
             }
             return
         }
@@ -2880,9 +3447,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 activeOuterClipBoundsMm = null,
                 activeInnerSelection = null,
                 statusMessage = if (ar) {
-                    "تم حذف $removedCount غرزة داخل التحديد الداخلي"
+                    "تم حذف $removedCount غرزة داخل الكونتور"
                 } else {
-                    "Deleted $removedCount inner stitches"
+                    "Deleted $removedCount stitches inside contour"
                 }
             )
         }
@@ -2897,7 +3464,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val ar = state.arabicUi
         val colorIdx = state.activeColorIndex
         val newBorders = loops.mapIndexedNotNull { idx, loop ->
-            if (loop.size < 4) return@mapIndexedNotNull null
+            if (loop.size < 3) return@mapIndexedNotNull null
             val openClosed = if (loop.first() == loop.last()) loop else (loop + loop.first())
             val params = if (asSatinBorder) {
                 StitchParams(
@@ -2917,9 +3484,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 EmbroideryObject(
                     id = UUID.randomUUID().toString(),
                     name = if (ar) {
-                        if (asSatinBorder) "برواز ساتان تلقائي ${idx + 1}" else "تحديد محيط تلقائي ${idx + 1}"
+                        if (asSatinBorder) "برواز ساتان كونتور ${idx + 1}" else "برواز كونتور ${idx + 1}"
                     } else {
-                        if (asSatinBorder) "Auto Satin Contour ${idx + 1}" else "Auto Contour Outline ${idx + 1}"
+                        if (asSatinBorder) "Satin Contour ${idx + 1}" else "Contour Outline ${idx + 1}"
                     },
                     toolLabel = if (asSatinBorder) "Contour Satin" else "Contour Outline",
                     colorIndex = colorIdx,
@@ -2934,16 +3501,20 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val borderStitches = newBorders.sumOf { it.stitchCount }
         _uiState.update {
             it.copy(
+                activeTool = ToolMode.SELECT,
                 selectedObjectIds = newBorders.map { b -> b.id }.toSet(),
                 activeOuterClipBoundsMm = null,
+                activeInnerSelection = if (inner.isManualContour) null else it.activeInnerSelection,
                 statusMessage = if (ar) {
-                    "تم تحويل المحيط التلقائي إلى برواز تطريز ($borderStitches غرزة)"
+                    "تم تحويل الكونتور إلى برواز تطريز ($borderStitches غرزة)"
                 } else {
-                    "Converted silhouette contour to embroidery border ($borderStitches st)"
+                    "Converted contour to embroidery border ($borderStitches st)"
                 }
             )
         }
-        refreshAutoInnerSelection(clearClip = true)
+        if (!inner.isManualContour) {
+            refreshAutoInnerSelection(clearClip = true)
+        }
     }
 
     private fun refreshAutoInnerSelection(

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FitScreen
@@ -126,6 +127,7 @@ fun WilcomMenuBar(
     onToggleSlowRedraw: () -> Unit,
     onShowZoomDialog: () -> Unit,
     onSelectStructureTool: () -> Unit = {},
+    onManualContourTool: () -> Unit = {},
     onSelectWholeStructureAutoInner: () -> Unit = {},
     onToggleAutoInnerSelection: () -> Unit = {},
     onSelectPartTool: () -> Unit,
@@ -138,6 +140,7 @@ fun WilcomMenuBar(
     onShowMergeDialog: () -> Unit,
     onShowMachineStartPathDialog: () -> Unit,
     onShowCleanStitchesDialog: () -> Unit,
+    onShowRemoveShortJumpsDialog: () -> Unit = {},
     onShowLeadInJumpDialog: () -> Unit,
     onShowSpeedOptimizeDialog: () -> Unit,
     onShowTrimManagerDialog: () -> Unit,
@@ -205,6 +208,7 @@ fun WilcomMenuBar(
             HorizontalDivider()
             DropdownMenuItem(text = { Text(if (ar) "تحديد الكل" else "Select All") }, onClick = { closeAndRun(onSelectAll) })
             DropdownMenuItem(text = { Text(if (ar) "تحديد الهيكل ← داخلي تلقائي" else "Structure Select -> Auto Inner") }, onClick = { closeAndRun(onSelectStructureTool) })
+            DropdownMenuItem(text = { Text(if (ar) "تحديد كونتور يدوي (باليد / نقاط)" else "Manual Contour (Freehand / Polygon)") }, onClick = { closeAndRun(onManualContourTool) })
             DropdownMenuItem(text = { Text(if (ar) "تحديد داخلي تلقائي لكامل التصميم" else "Auto Inner Select Full Design") }, onClick = { closeAndRun(onSelectWholeStructureAutoInner) })
             DropdownMenuItem(
                 text = { Text("${if (state.autoInnerSelectionEnabled) "✓ " else ""}${if (ar) "تفعيل التحديد الداخلي التلقائي" else "Auto Inner Selection Mode"}") },
@@ -312,6 +316,10 @@ fun WilcomMenuBar(
             DropdownMenuItem(
                 text = { Text(if (ar) "إزالة الغرز الميتة والمقصات الوهمية..." else "Clean Dead Stitches & Phantom Trims...") },
                 onClick = { closeAndRun(onShowCleanStitchesDialog) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (ar) "إزالة الجامب القصير (أقل من مسافة)..." else "Remove Short Jumps (< mm)...") },
+                onClick = { closeAndRun(onShowRemoveShortJumpsDialog) }
             )
             DropdownMenuItem(
                 text = { Text(if (ar) "إضافة جامب قبل بدء التطريز (5 سم / 10 سم)..." else "Pre-Stitch Lead-In Jump (5 cm / 10 cm)...") },
@@ -448,15 +456,21 @@ fun DocumentTabsBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (state.tabs.size > 1) {
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close tab",
+                        Spacer(Modifier.width(2.dp))
+                        Box(
                             modifier = Modifier
-                                .size(15.dp)
-                                .clickable { onCloseTab(idx) },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { onCloseTab(idx) }
+                                .padding(4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close tab",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -490,6 +504,7 @@ fun StandardAndViewToolbar(
     onZoomFit: () -> Unit,
     onShowZoomDialog: () -> Unit,
     onSelectStructureTool: () -> Unit = {},
+    onManualContourTool: () -> Unit = {},
     onToggleAutoInnerSelection: () -> Unit = {},
     onSelectPartTool: () -> Unit,
     onBreakApartParts: () -> Unit,
@@ -500,6 +515,7 @@ fun StandardAndViewToolbar(
     onShowMergeDialog: () -> Unit,
     onShowMachineStartPathDialog: () -> Unit,
     onShowCleanStitchesDialog: () -> Unit,
+    onShowRemoveShortJumpsDialog: () -> Unit = {},
     onShowLeadInJumpDialog: () -> Unit,
     onShowSpeedOptimizeDialog: () -> Unit,
     onShowTrimManagerDialog: () -> Unit,
@@ -570,6 +586,12 @@ fun StandardAndViewToolbar(
             active = state.activeTool == ToolMode.SELECT_STRUCTURE,
             tag = "toolbar_select_structure",
             onClick = onSelectStructureTool
+        )
+        ToolbarChipBtn(
+            label = if (ar) "كونتور يدوي" else "Contour",
+            active = state.activeTool == ToolMode.MANUAL_CONTOUR,
+            tag = "toolbar_manual_contour",
+            onClick = onManualContourTool
         )
         ToolbarChipBtn(
             label = if (ar) "داخلي تلقائي" else "Auto Inner",
@@ -650,6 +672,12 @@ fun StandardAndViewToolbar(
             onClick = onShowCleanStitchesDialog
         )
         ToolbarChipBtn(
+            label = if (ar) "إزالة الجامب" else "Remove Jumps",
+            active = false,
+            tag = "toolbar_remove_jumps",
+            onClick = onShowRemoveShortJumpsDialog
+        )
+        ToolbarChipBtn(
             label = if (ar) "جامب بداية" else "Lead Jump",
             active = state.activeDoc.leadInJumpOffsetMm != null,
             tag = "toolbar_lead_jump",
@@ -696,6 +724,7 @@ fun LeftDigitizingToolbox(
         val tools: List<Pair<ToolMode, ImageVector>> = listOf(
             ToolMode.SELECT to Icons.Default.NearMe,
             ToolMode.SELECT_STRUCTURE to Icons.Default.HighlightAlt,
+            ToolMode.MANUAL_CONTOUR to Icons.Default.Draw,
             ToolMode.SELECT_PART to Icons.Default.CropFree,
             ToolMode.RESHAPE to Icons.Default.Edit,
             ToolMode.COMPLEX_FILL to Icons.Default.Pentagon,
@@ -749,6 +778,7 @@ fun LeftDigitizingToolbox(
                         text = if (ar) {
                             when (tool) {
                                 ToolMode.SELECT_STRUCTURE -> "الهيكل"
+                                ToolMode.MANUAL_CONTOUR -> "كونتور"
                                 ToolMode.SELECT_PART -> "جزء"
                                 ToolMode.ADD_TRIM -> "مقص+"
                                 ToolMode.REMOVE_TRIM -> "مقص-"
@@ -846,7 +876,7 @@ private fun ToolbarChipBtn(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
         )
     }
 }

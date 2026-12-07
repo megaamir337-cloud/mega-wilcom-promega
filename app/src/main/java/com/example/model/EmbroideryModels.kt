@@ -74,6 +74,7 @@ enum class LetteringFontStyle(val label: String, val labelAr: String) {
 enum class ToolMode(val label: String, val labelAr: String, val shortcut: String) {
     SELECT("Select", "تحديد", "O"),
     SELECT_STRUCTURE("Structure Select", "تحديد الهيكل", "G"),
+    MANUAL_CONTOUR("Manual Contour", "كونتور يدوي", "C"),
     SELECT_PART("Select Part", "تحديد جزء", "K"),
     RESHAPE("Reshape", "تشكيل النقاط", "H"),
     COMPLEX_FILL("Complex Fill", "تعبئة معقدة", "F"),
@@ -230,7 +231,13 @@ data class EmbroideryObject(
     val trimBeforeEntry: Boolean = false,
     val cachedStitches: List<StitchPoint> = emptyList()
 ) {
-    val stitchCount: Int get() = cachedStitches.count { it.kind == StitchKind.NORMAL }
+    val stitchCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var count = 0
+        for (s in cachedStitches) {
+            if (s.kind == StitchKind.NORMAL) count++
+        }
+        count
+    }
 }
 
 data class DesignDocument(
@@ -249,38 +256,40 @@ data class DesignDocument(
     val updatedAt: Long = System.currentTimeMillis(),
     val isDirty: Boolean = false
 ) {
-    val totalStitches: Int
-        get() = objects.filter { it.visible }.sumOf { it.stitchCount }
+    val totalStitches: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var sum = 0
+        for (obj in objects) {
+            if (obj.visible) sum += obj.stitchCount
+        }
+        sum
+    }
 
-    val colorStops: Int
-        get() {
-            var lastColor = -1
-            var stops = 0
-            for (obj in objects) {
-                if (!obj.visible || obj.stitchCount == 0) continue
-                if (obj.colorIndex != lastColor) {
-                    stops++
-                    lastColor = obj.colorIndex
-                }
+    val colorStops: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var lastColor = -1
+        var stops = 0
+        for (obj in objects) {
+            if (!obj.visible || obj.stitchCount == 0) continue
+            if (obj.colorIndex != lastColor) {
+                stops++
+                lastColor = obj.colorIndex
             }
-            return stops
         }
+        stops
+    }
 
-    val currentFirstStitch: PointMm?
-        get() {
-            val firstObj = objects.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() } ?: return null
-            val firstPt = firstObj.cachedStitches.firstOrNull { it.kind == StitchKind.NORMAL }
-                ?: firstObj.cachedStitches.first()
-            return PointMm(firstPt.x, firstPt.y)
-        }
+    val currentFirstStitch: PointMm? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val firstObj = objects.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() } ?: return@lazy null
+        val firstPt = firstObj.cachedStitches.firstOrNull { it.kind == StitchKind.NORMAL }
+            ?: firstObj.cachedStitches.first()
+        PointMm(firstPt.x, firstPt.y)
+    }
 
-    val currentLastStitch: PointMm?
-        get() {
-            val lastObj = objects.lastOrNull { it.visible && it.cachedStitches.isNotEmpty() } ?: return null
-            val lastPt = lastObj.cachedStitches.lastOrNull { it.kind == StitchKind.NORMAL }
-                ?: lastObj.cachedStitches.last()
-            return PointMm(lastPt.x, lastPt.y)
-        }
+    val currentLastStitch: PointMm? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val lastObj = objects.lastOrNull { it.visible && it.cachedStitches.isNotEmpty() } ?: return@lazy null
+        val lastPt = lastObj.cachedStitches.lastOrNull { it.kind == StitchKind.NORMAL }
+            ?: lastObj.cachedStitches.last()
+        PointMm(lastPt.x, lastPt.y)
+    }
 
     val effectiveLeadInStartPoint: PointMm?
         get() {
@@ -388,20 +397,22 @@ data class DesignDocument(
         return out
     }
 
-    val bounds: RectMm
-        get() {
-            val allPts = objects.filter { it.visible }.flatMap { it.cachedStitches }
-            if (allPts.isEmpty()) return RectMm(0f, 0f, 0f, 0f)
-            var minX = Float.MAX_VALUE
-            var minY = Float.MAX_VALUE
-            var maxX = -Float.MAX_VALUE
-            var maxY = -Float.MAX_VALUE
-            for (p in allPts) {
+    val bounds: RectMm by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var any = false
+        for (obj in objects) {
+            if (!obj.visible || obj.cachedStitches.isEmpty()) continue
+            for (p in obj.cachedStitches) {
+                any = true
                 minX = min(minX, p.x)
                 minY = min(minY, p.y)
                 maxX = max(maxX, p.x)
                 maxY = max(maxY, p.y)
             }
-            return RectMm(minX, minY, maxX, maxY)
         }
+        if (!any) RectMm(0f, 0f, 0f, 0f) else RectMm(minX, minY, maxX, maxY)
+    }
 }
