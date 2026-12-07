@@ -491,7 +491,15 @@ fun WilcomStudioScreen(
                             onToggleContourConnectWithoutTrim = { viewModel.toggleContourConnectWithoutTrim() },
                             onRemoveAllExcessTrimsAndConnect = { viewModel.removeAllExcessTrimsAndConnect() },
                             onExtractOutlineTap = { pt -> viewModel.extractOutlineAtCanvasPoint(pt) },
-                            onIsolateAsOutline = { viewModel.isolateManualSelectionAsExtractedOutline() }
+                            onIsolateAsOutline = { viewModel.isolateManualSelectionAsExtractedOutline() },
+                            onSetExtractedStartFromTop = { viewModel.setSelectedOutlineStartSide(fromTop = true) },
+                            onSetExtractedStartFromBottom = { viewModel.setSelectedOutlineStartSide(fromTop = false) },
+                            onReverseExtractedPath = { viewModel.reverseSelectedPath() },
+                            onDeleteExtractedPermanently = {
+                                val targetId = state.selectedObjectIds.firstOrNull()
+                                if (targetId != null) viewModel.deleteObjectById(targetId)
+                                else viewModel.deleteSelected()
+                            }
                         )
 
                         // On compact portrait screens, dockers slide over right edge
@@ -519,6 +527,8 @@ fun WilcomStudioScreen(
                                         onDeleteColor = { ci -> viewModel.deleteColor(ci) },
                                         onOpenColorManager = { showColorManagerDialog = true },
                                         onReversePath = { id -> viewModel.reverseSelectedPath(id) },
+                                        onStartFromTop = { id -> viewModel.setSelectedOutlineStartSide(fromTop = true, objectId = id) },
+                                        onStartFromBottom = { id -> viewModel.setSelectedOutlineStartSide(fromTop = false, objectId = id) },
                                         onMoveToStart = { id -> viewModel.moveObjectToDesignStart(id) },
                                         onMoveToEnd = { id -> viewModel.moveObjectToDesignEnd(id) },
                                         onDeleteObject = { id -> viewModel.deleteObjectById(id) },
@@ -570,6 +580,8 @@ fun WilcomStudioScreen(
                                 onDeleteColor = { ci -> viewModel.deleteColor(ci) },
                                 onOpenColorManager = { showColorManagerDialog = true },
                                 onReversePath = { id -> viewModel.reverseSelectedPath(id) },
+                                onStartFromTop = { id -> viewModel.setSelectedOutlineStartSide(fromTop = true, objectId = id) },
+                                onStartFromBottom = { id -> viewModel.setSelectedOutlineStartSide(fromTop = false, objectId = id) },
                                 onMoveToStart = { id -> viewModel.moveObjectToDesignStart(id) },
                                 onMoveToEnd = { id -> viewModel.moveObjectToDesignEnd(id) },
                                 onDeleteObject = { id -> viewModel.deleteObjectById(id) },

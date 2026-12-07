@@ -5339,6 +5339,7 @@ object StitchEngine {
     ): List<List<PointMm>> {
         val primary = mutableListOf<MutableList<PointMm>>()
         var cur = mutableListOf<PointMm>()
+        val jumpGapSq = jumpGapMm * jumpGapMm
         for (s in stitches) {
             if (s.kind == StitchKind.END || s.kind == StitchKind.COLOR_CHANGE) continue
             if (s.kind == StitchKind.JUMP || s.kind == StitchKind.TRIM) {
@@ -5353,7 +5354,9 @@ object StitchEngine {
             val p = PointMm(s.x, s.y)
             if (cur.isNotEmpty()) {
                 val prev = cur.last()
-                if (hypot(p.x - prev.x, p.y - prev.y) >= jumpGapMm) {
+                val dx = p.x - prev.x
+                val dy = p.y - prev.y
+                if (dx * dx + dy * dy >= jumpGapSq) {
                     if (cur.size >= 2) {
                         primary.add(cur)
                     }
@@ -5365,11 +5368,12 @@ object StitchEngine {
         if (cur.size >= 2) primary.add(cur)
 
         // If a single continuous run fuses a perimeter outline directly into an interior fill (no jump),
-        // look for a clear boundary between a smooth outer run (low reversals) and dense alternating scanlines.
+        // look for a clear boundary between a smooth outer run (low reversals) and dense alternating scanlines
+        // in strictly O(N) time and O(N) memory using a prefix sum.
         if (primary.size == 1 && primary[0].size >= 26) {
             val pts = primary[0]
             val window = 8
-            val reversalRate = FloatArray(pts.size)
+            val prefixRev = DoubleArray(pts.size + 1)
             for (i in 1 until pts.lastIndex) {
                 val startW = max(1, i - window / 2)
                 val endW = min(pts.lastIndex - 1, i + window / 2)
@@ -5380,21 +5384,31 @@ object StitchEngine {
                     val dy1 = pts[k].y - pts[k - 1].y
                     val dx2 = pts[k + 1].x - pts[k].x
                     val dy2 = pts[k + 1].y - pts[k].y
-                    val l1 = hypot(dx1, dy1)
-                    val l2 = hypot(dx2, dy2)
-                    if (l1 > 0.25f && l2 > 0.25f) {
-                        if ((dx1 * dx2 + dy1 * dy2) / (l1 * l2) < -0.60f) rev++
+                    val l1Sq = dx1 * dx1 + dy1 * dy1
+                    val l2Sq = dx2 * dx2 + dy2 * dy2
+                    if (l1Sq > 0.0625f && l2Sq > 0.0625f) {
+                        val dot = dx1 * dx2 + dy1 * dy2
+                        if (dot < 0f && dot * dot > 0.36f * l1Sq * l2Sq) rev++
                         cnt++
                     }
                 }
-                reversalRate[i] = if (cnt > 0) rev.toFloat() / cnt else 0f
+                val rate = if (cnt > 0) rev.toDouble() / cnt else 0.0
+                prefixRev[i + 1] = prefixRev[i] + rate
             }
+            prefixRev[pts.size] = prefixRev[pts.lastIndex]
+
+            fun rangeAvg(fromInclusive: Int, toExclusive: Int): Double {
+                val len = toExclusive - fromInclusive
+                return if (len <= 0) 0.0 else (prefixRev[toExclusive] - prefixRev[fromInclusive]) / len
+            }
+
             // Check prefix smooth run -> fill OR fill -> suffix smooth run
             var splitIdx = -1
             // Case 1: smooth run first (indices 0..split), then dense fill
             for (i in 8..(pts.size - 12)) {
-                val prefixAvg = (2 until i).map { reversalRate[it] }.average()
-                val suffixAvg = (i until min(pts.size - 1, i + 12)).map { reversalRate[it] }.average()
+                val prefixAvg = rangeAvg(2, i)
+                val suffixEnd = min(pts.size - 1, i + 12)
+                val suffixAvg = rangeAvg(i, suffixEnd)
                 if (prefixAvg < 0.18 && suffixAvg >= 0.55) {
                     splitIdx = i
                     break
@@ -5403,8 +5417,9 @@ object StitchEngine {
             // Case 2: dense fill first, then smooth outline suffix
             if (splitIdx < 0) {
                 for (i in (pts.size - 10) downTo 12) {
-                    val suffixAvg = (i until pts.lastIndex).map { reversalRate[it] }.average()
-                    val prefixAvg = (max(2, i - 12) until i).map { reversalRate[it] }.average()
+                    val suffixAvg = rangeAvg(i, pts.lastIndex)
+                    val prefixStart = max(2, i - 12)
+                    val prefixAvg = rangeAvg(prefixStart, i)
                     if (suffixAvg < 0.18 && prefixAvg >= 0.55) {
                         splitIdx = i
                         break
@@ -5440,14 +5455,17 @@ object StitchEngine {
             val isOutline: Boolean
         )
 
+        val maxTolSq = maxToleranceMm * maxToleranceMm
         val hits = candidates.mapNotNull { obj ->
-            var bestD = Float.MAX_VALUE
+            var bestD2 = Float.MAX_VALUE
             for (s in obj.cachedStitches) {
                 if (s.kind != StitchKind.NORMAL) continue
-                val d = hypot(s.x - pointMm.x, s.y - pointMm.y)
-                if (d < bestD) bestD = d
+                val dx = s.x - pointMm.x
+                val dy = s.y - pointMm.y
+                val d2 = dx * dx + dy * dy
+                if (d2 < bestD2) bestD2 = d2
             }
-            if (bestD <= maxToleranceMm) HitInfo(obj, bestD, isOutlineCandidateObject(obj)) else null
+            if (bestD2 <= maxTolSq) HitInfo(obj, kotlin.math.sqrt(bestD2), isOutlineCandidateObject(obj)) else null
         }
         if (hits.isEmpty()) return null
 
@@ -5466,12 +5484,14 @@ object StitchEngine {
             val segments = partitionRawOutlineSegments(hitObj.cachedStitches, jumpGapMm = 12.5f)
             if (segments.size >= 2) {
                 var bestSegIdx = 0
-                var bestSegDist = Float.MAX_VALUE
+                var bestSegDistSq = Float.MAX_VALUE
                 segments.forEachIndexed { idx, seg ->
                     for (pt in seg) {
-                        val d = hypot(pt.x - pointMm.x, pt.y - pointMm.y)
-                        if (d < bestSegDist) {
-                            bestSegDist = d
+                        val dx = pt.x - pointMm.x
+                        val dy = pt.y - pointMm.y
+                        val d2 = dx * dx + dy * dy
+                        if (d2 < bestSegDistSq) {
+                            bestSegDistSq = d2
                             bestSegIdx = idx
                         }
                     }
@@ -5479,8 +5499,9 @@ object StitchEngine {
                 val segPts = segments[bestSegIdx]
                 val outlineType = inferOutlineStitchType(segPts, hitObj.params)
                 val cachedSeg = segPts.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, hitObj.colorIndex) }
+                val opNano = System.nanoTime()
                 val rawExtracted = EmbroideryObject(
-                    id = "extracted_outline_${System.nanoTime()}",
+                    id = "extracted_outline_${opNano}_$bestSegIdx",
                     name = extractedLabel,
                     toolLabel = if (arabicUi) "تحديد منزوع" else "Extracted Outline",
                     colorIndex = hitObj.colorIndex,
@@ -5495,12 +5516,19 @@ object StitchEngine {
                     cachedStitches = cachedSeg
                 )
 
+                var reusedOrigId = false
                 val remainingSegObjs = segments.mapIndexedNotNull { idx, seg ->
                     if (idx == bestSegIdx || seg.size < 2) null
                     else {
+                        val remId = if (!reusedOrigId) {
+                            reusedOrigId = true
+                            hitObj.id
+                        } else {
+                            "${hitObj.id}_rem_${idx}_$opNano"
+                        }
                         val remCached = seg.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, hitObj.colorIndex) }
                         EmbroideryObject(
-                            id = if (idx == 0 || (bestSegIdx == 0 && idx == 1)) hitObj.id else "${hitObj.id}_rem_${idx}_${System.nanoTime()}",
+                            id = remId,
                             name = hitObj.name,
                             toolLabel = hitObj.toolLabel,
                             colorIndex = hitObj.colorIndex,
@@ -5570,5 +5598,127 @@ object StitchEngine {
         list.add(clampedTarget, moved)
         return syncStartEndAnchors(doc.copy(objects = list, isDirty = true))
     }
+
+    /**
+     * Rotates a closed outline loop or orients an open outline so stitching starts cleanly from
+     * the topmost (min Y if [fromTop] = true) or bottommost (max Y if [fromTop] = false) point
+     * without introducing trims.
+     */
+    fun setOutlineStartFromTopOrBottom(
+        obj: EmbroideryObject,
+        fromTop: Boolean
+    ): EmbroideryObject {
+        if (obj.locked) return obj
+        return when (val g = obj.geometry) {
+            is ObjectGeometry.RawStitchBlock -> {
+                val baseStitches = if (obj.cachedStitches.isNotEmpty()) {
+                    obj.cachedStitches
+                } else {
+                    g.stitches.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, obj.colorIndex) }
+                }
+                val rawPts = baseStitches
+                    .filter { it.kind == StitchKind.NORMAL }
+                    .map { PointMm(it.x, it.y) }
+                if (rawPts.size < 2) return obj
+
+                val dx = rawPts.first().x - rawPts.last().x
+                val dy = rawPts.first().y - rawPts.last().y
+                val endDistSq = dx * dx + dy * dy
+                val isClosedLoop = endDistSq <= 14.0f * 14.0f && rawPts.size >= 4
+                if (isClosedLoop) {
+                    val hasDupClose = endDistSq < 0.35f * 0.35f
+                    val openLoop = if (hasDupClose) rawPts.dropLast(1) else rawPts
+                    if (openLoop.isEmpty()) return obj
+                    val targetIdx = if (fromTop) {
+                        openLoop.indices.minBy { openLoop[it].y }
+                    } else {
+                        openLoop.indices.maxBy { openLoop[it].y }
+                    }
+                    val rotated = ArrayList<PointMm>(openLoop.size + 1)
+                    for (i in targetIdx until openLoop.size) rotated.add(openLoop[i])
+                    for (i in 0 until targetIdx) rotated.add(openLoop[i])
+                    if (hasDupClose) rotated.add(rotated.first())
+
+                    val rebuiltStitches = rotated.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, obj.colorIndex) }
+                    return obj.copy(
+                        geometry = ObjectGeometry.RawStitchBlock(rotated),
+                        trimBeforeEntry = false,
+                        entryPoint = rotated.first(),
+                        exitPoint = rotated.last(),
+                        cachedStitches = rebuiltStitches
+                    )
+                } else {
+                    val needFlip = if (fromTop) rawPts.first().y > rawPts.last().y else rawPts.first().y < rawPts.last().y
+                    if (needFlip) {
+                        reverseObjectStitchDirection(obj)
+                    } else {
+                        obj.copy(
+                            trimBeforeEntry = false,
+                            entryPoint = rawPts.first(),
+                            exitPoint = rawPts.last()
+                        )
+                    }
+                }
+            }
+            is ObjectGeometry.OpenShape -> {
+                val pts = g.points
+                if (pts.size < 2) return obj
+                val dx = pts.first().x - pts.last().x
+                val dy = pts.first().y - pts.last().y
+                val endDistSq = dx * dx + dy * dy
+                val nextPts = if (endDistSq <= 14.0f * 14.0f && pts.size >= 4) {
+                    val hasDupClose = endDistSq < 0.35f * 0.35f
+                    val openLoop = if (hasDupClose) pts.dropLast(1) else pts
+                    val targetIdx = if (fromTop) {
+                        openLoop.indices.minBy { openLoop[it].y }
+                    } else {
+                        openLoop.indices.maxBy { openLoop[it].y }
+                    }
+                    val rot = ArrayList<PointMm>(openLoop.size + 1)
+                    for (i in targetIdx until openLoop.size) rot.add(openLoop[i])
+                    for (i in 0 until targetIdx) rot.add(openLoop[i])
+                    if (hasDupClose) rot.add(rot.first())
+                    rot
+                } else {
+                    val needFlip = if (fromTop) pts.first().y > pts.last().y else pts.first().y < pts.last().y
+                    if (needFlip) pts.reversed() else pts
+                }
+                val regen = regenerate(
+                    obj.copy(
+                        geometry = ObjectGeometry.OpenShape(nextPts),
+                        trimBeforeEntry = false
+                    )
+                )
+                val (sPt, ePt) = normalEndpointsOf(regen)
+                regen.copy(entryPoint = sPt, exitPoint = ePt)
+            }
+            is ObjectGeometry.ClosedShape -> {
+                val pts = g.points
+                if (pts.size < 3) return obj
+                val targetIdx = if (fromTop) {
+                    pts.indices.minBy { pts[it].y }
+                } else {
+                    pts.indices.maxBy { pts[it].y }
+                }
+                val rot = ArrayList<PointMm>(pts.size)
+                for (i in targetIdx until pts.size) rot.add(pts[i])
+                for (i in 0 until targetIdx) rot.add(pts[i])
+                val regen = regenerate(
+                    obj.copy(
+                        geometry = ObjectGeometry.ClosedShape(rot),
+                        trimBeforeEntry = false
+                    )
+                )
+                val (sPt, ePt) = normalEndpointsOf(regen)
+                regen.copy(entryPoint = sPt, exitPoint = ePt)
+            }
+            else -> {
+                val (sPt, ePt) = normalEndpointsOf(obj)
+                val needFlip = if (fromTop) sPt.y > ePt.y else sPt.y < ePt.y
+                if (needFlip) reverseObjectStitchDirection(obj) else obj.copy(trimBeforeEntry = false)
+            }
+        }
+    }
 }
+
 

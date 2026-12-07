@@ -26,16 +26,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -314,6 +318,10 @@ fun EmbroideryCanvasViewport(
     onRemoveAllExcessTrimsAndConnect: () -> Unit = {},
     onExtractOutlineTap: (PointMm) -> Unit = {},
     onIsolateAsOutline: () -> Unit = {},
+    onSetExtractedStartFromTop: () -> Unit = {},
+    onSetExtractedStartFromBottom: () -> Unit = {},
+    onReverseExtractedPath: () -> Unit = {},
+    onDeleteExtractedPermanently: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val doc = state.activeDoc
@@ -2006,6 +2014,113 @@ fun EmbroideryCanvasViewport(
                                     .testTag("select_whole_structure_btn")
                             ) {
                                 Text(if (ar) "تحديد كامل الهيكل" else "Select Full Structure", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                } else if (
+                    state.activeTool == ToolMode.SELECT &&
+                    !state.slowRedraw.active &&
+                    state.draftPoints.isEmpty() &&
+                    state.draftColumnPairs.isEmpty() &&
+                    state.selectedObject?.groupId == "extracted_outline"
+                ) {
+                    val ar = state.arabicUi
+                    val extObj = state.selectedObject!!
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .testTag("extracted_outline_floating_bar"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                        tonalElevation = 8.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(end = 4.dp)) {
+                                Text(
+                                    text = if (ar) "تحديد منزوع • ${extObj.stitchCount} غرزة" else "Extracted • ${extObj.stitchCount} st",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color(0xFF38BDF8)
+                                )
+                                Text(
+                                    text = if (ar) "اختر نقطة البداية أو احذف التحديد" else "Set path start or delete outline",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Button(
+                                onClick = onSetExtractedStartFromTop,
+                                enabled = !extObj.locked && !state.editLocked,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("extracted_start_top_btn")
+                            ) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "بداية من الأعلى" else "Start Top", style = MaterialTheme.typography.labelSmall)
+                            }
+
+                            Button(
+                                onClick = onSetExtractedStartFromBottom,
+                                enabled = !extObj.locked && !state.editLocked,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("extracted_start_bottom_btn")
+                            ) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "بداية من الأسفل" else "Start Bottom", style = MaterialTheme.typography.labelSmall)
+                            }
+
+                            FilledTonalButton(
+                                onClick = onReverseExtractedPath,
+                                enabled = !extObj.locked && !state.editLocked,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("extracted_reverse_path_btn")
+                            ) {
+                                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "عكس المسار" else "Reverse", style = MaterialTheme.typography.labelSmall)
+                            }
+
+                            Button(
+                                onClick = onDeleteExtractedPermanently,
+                                enabled = !extObj.locked && !state.editLocked,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioHoopRed),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("extracted_delete_permanent_btn")
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "حذف نهائي" else "Delete", style = MaterialTheme.typography.labelSmall)
+                            }
+
+                            IconButton(
+                                onClick = onDeselectAll,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("extracted_bar_close_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = if (ar) "إغلاق" else "Close",
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }

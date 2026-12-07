@@ -92,6 +92,8 @@ fun ColorObjectListDocker(
     onDeleteColor: (Int) -> Unit = {},
     onOpenColorManager: () -> Unit = {},
     onReversePath: (String) -> Unit = {},
+    onStartFromTop: (String) -> Unit = {},
+    onStartFromBottom: (String) -> Unit = {},
     onMoveToStart: (String) -> Unit = {},
     onMoveToEnd: (String) -> Unit = {},
     onDeleteObject: (String) -> Unit = {},
@@ -282,6 +284,30 @@ fun ColorObjectListDocker(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            FilledTonalButton(
+                                onClick = { onStartFromTop(selectedObj.id) },
+                                enabled = !selectedObj.locked && !state.editLocked,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("obj_list_start_top_btn")
+                            ) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text(if (ar) "بداية أعلى" else "Top Start", fontSize = 11.sp)
+                            }
+                            FilledTonalButton(
+                                onClick = { onStartFromBottom(selectedObj.id) },
+                                enabled = !selectedObj.locked && !state.editLocked,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("obj_list_start_bottom_btn")
+                            ) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text(if (ar) "بداية أسفل" else "Bottom Start", fontSize = 11.sp)
+                            }
                             FilledTonalButton(
                                 onClick = { onReversePath(selectedObj.id) },
                                 enabled = !selectedObj.locked && !state.editLocked,

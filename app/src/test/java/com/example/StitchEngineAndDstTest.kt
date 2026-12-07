@@ -25,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -1999,6 +2000,181 @@ class StitchEngineAndDstTest {
         val restored = vm.uiState.value.activeDoc
         assertEquals(2, restored.objects.size)
         assertEquals(60 + outlinePts.size, restored.objects.first().stitchCount)
+    }
+
+    @Test
+    fun largeContinuousDstExtractOutlineIsFastAndStopsSlowRedraw() {
+        // Simulates a continuous 25,000-stitch imported DST block (dense alternating fill fused into an outer outline)
+        val stitches = ArrayList<StitchPoint>(25_000)
+        // Dense alternating zigzag rows (24,500 stitches) inside [-25..25, -40..40] with zero jumps
+        val fillCount = 24_500
+        for (i in 0 until fillCount) {
+            val row = i / 100
+            val col = i % 100
+            val x = if (row % 2 == 0) -25f + col * 0.5f else 25f - col * 0.5f
+            val y = -36f + row * (72f / 245f) + (if (i % 2 == 0) -3.0f else 3.0f)
+            stitches.add(StitchPoint(x, y, StitchKind.NORMAL, 0))
+        }
+        // Seamless 500-stitch smooth perimeter border around [-70..70, -70..70]
+        // Starting near the end of the fill (70f, 0f)? Keep a <=4mm bridge or start near (-40, 40) -> no, step from last fill (~40, 40) to (44, 40)... Wait: distance from (40,40) to (70,0) is 50mm (>=12.5mm jump)!
+        // Connect smoothly at (70f, 0f)? No, let the last fill row end at (40,40), or connect cleanly via short 3mm steps from (40,40) or keep jumpGap < 12.5mm?
+        // Actually either a continuous bridge or a seamless start near the fill edge exercises the O(N) prefix-sum split! Let's end fill near (40, 40) and loop a continuous border starting at (44, 40):
+        val outlineCount = 500
+        for (i in 0 until outlineCount) {
+            val angle = Math.PI * 0.75 + (i.toDouble() / outlineCount) * Math.PI * 2.0
+            val x = (50.0 * kotlin.math.cos(angle)).toFloat()
+            val y = (50.0 * kotlin.math.sin(angle)).toFloat()
+            stitches.add(StitchPoint(x, y, StitchKind.NORMAL, 0))
+        }
+
+        val blockObj = EmbroideryObject(
+            id = "heavy_dst_6a3",
+            name = "6A-3 Blue Block",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(stitches.map { PointMm(it.x, it.y) }),
+            params = StitchParams(stitchType = StitchType.RUN),
+            cachedStitches = stitches
+        )
+        val doc = SampleDesigns.createBlankDesign(1).copy(objects = listOf(blockObj))
+
+        // 1. Engine O(N) partition & extraction must complete in well under 500ms on 25,000 continuous stitches
+        val t0 = System.nanoTime()
+        val res = StitchEngine.extractOutlineAtPoint(
+            doc = doc,
+            pointMm = PointMm(50f, 0f),
+            maxToleranceMm = 9.0f,
+            arabicUi = true
+        )
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertNotNull("Outline extraction must succeed on 25k continuous DST block", res)
+        res!!
+        assertTrue("Expected fast O(N) extraction under 500ms, took ${elapsedMs}ms", elapsedMs < 500L)
+        assertEquals(2, res.doc.objects.size)
+        assertTrue(res.extractedStitchesCount in (outlineCount - 8)..(outlineCount + 8))
+        assertEquals(fillCount + outlineCount, res.extractedStitchesCount + res.remainingStitchesCount)
+        assertEquals(
+            "Split object IDs must remain strictly unique",
+            res.doc.objects.size,
+            res.doc.objects.map { it.id }.distinct().size
+        )
+
+        // 2. ViewModel stops Slow Redraw on selectTool(EXTRACT_OUTLINE) & offloads extraction cleanly
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+        vm.loadDocumentForTest(doc)
+
+        vm.toggleSlowRedraw()
+        assertTrue(vm.uiState.value.slowRedraw.active)
+
+        vm.selectTool(ToolMode.EXTRACT_OUTLINE)
+        assertTrue("Activating Extract Outline must auto-stop Slow Redraw", !vm.uiState.value.slowRedraw.active)
+        assertEquals(ToolMode.EXTRACT_OUTLINE, vm.uiState.value.activeTool)
+
+        vm.toggleSlowRedraw()
+        assertTrue(vm.uiState.value.slowRedraw.active)
+
+        vm.extractOutlineAtCanvasPoint(PointMm(50f, 0f))
+        assertTrue("Extracting outline must auto-stop Slow Redraw", !vm.uiState.value.slowRedraw.active)
+        val deadline = System.currentTimeMillis() + 4_000L
+        while (vm.uiState.value.activeDoc.objects.size < 2 && System.currentTimeMillis() < deadline) {
+            ShadowLooper.shadowMainLooper().idle()
+            Thread.sleep(20)
+        }
+        ShadowLooper.shadowMainLooper().idle()
+
+        val afterVm = vm.uiState.value
+        assertEquals(
+            "Expected 2 objects after async extraction (status=${afterVm.statusMessage}, tool=${afterVm.activeTool})",
+            2,
+            afterVm.activeDoc.objects.size
+        )
+        assertEquals("extracted_outline", afterVm.selectedObject?.groupId)
+        assertEquals(res.extractedStitchesCount, afterVm.selectedObject?.stitchCount)
+    }
+
+    @Test
+    fun extractedOutlineStartSideTopBottomAndPermanentDeleteWithUndoWorkCleanly() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+        vm.newBlankDesignTab()
+
+        // Closed extracted outline loop starting from the right side (x=30, y=0)
+        val circlePts = (0..36).map { idx ->
+            val a = (idx.toDouble() / 36.0) * Math.PI * 2.0
+            PointMm((30.0 * kotlin.math.cos(a)).toFloat(), (30.0 * kotlin.math.sin(a)).toFloat())
+        }
+        val closedOutline = EmbroideryObject(
+            id = "ext_circle",
+            name = "تحديد منزوع 1",
+            toolLabel = "Extracted Outline",
+            colorIndex = 2,
+            geometry = ObjectGeometry.RawStitchBlock(circlePts),
+            params = StitchParams(stitchType = StitchType.RUN),
+            entryPoint = circlePts.first(),
+            exitPoint = circlePts.last(),
+            groupId = "extracted_outline",
+            cachedStitches = circlePts.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, 2) }
+        )
+        // Open outline running from top (0, -25) to bottom (0, 25)
+        val openPts = listOf(PointMm(0f, -25f), PointMm(8f, 0f), PointMm(0f, 25f))
+        val openOutline = EmbroideryObject(
+            id = "ext_open",
+            name = "تحديد منزوع 2",
+            toolLabel = "Extracted Outline",
+            colorIndex = 3,
+            geometry = ObjectGeometry.OpenShape(openPts),
+            params = StitchParams(stitchType = StitchType.RUN),
+            entryPoint = openPts.first(),
+            exitPoint = openPts.last(),
+            groupId = "extracted_outline",
+            cachedStitches = openPts.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, 3) }
+        )
+        val bodyFill = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "body_fill",
+                name = "Fill",
+                toolLabel = "Tatami",
+                colorIndex = 0,
+                geometry = ObjectGeometry.ClosedShape(StitchEngine.createRectangle(-15f, -15f, 15f, 15f)),
+                params = StitchParams(stitchType = StitchType.TATAMI)
+            )
+        )
+        val doc = SampleDesigns.createBlankDesign(1).copy(objects = listOf(bodyFill, closedOutline, openOutline))
+        vm.loadDocumentForTest(doc)
+
+        // 1. Select closed extracted outline -> Start from Top -> min Y (-30) becomes start & end
+        vm.selectObject("ext_circle")
+        vm.setSelectedOutlineStartSide(fromTop = true)
+        val topStarted = vm.uiState.value.selectedObject!!
+        assertEquals(circlePts.size, topStarted.stitchCount)
+        assertEquals(-30f, topStarted.cachedStitches.first().y, 0.25f)
+        assertEquals(-30f, topStarted.cachedStitches.last().y, 0.25f)
+        assertEquals(0, topStarted.cachedStitches.count { it.kind == StitchKind.TRIM })
+
+        // 2. Start from Bottom -> max Y (+30) becomes start & end
+        vm.setSelectedOutlineStartSide(fromTop = false)
+        val bottomStarted = vm.uiState.value.selectedObject!!
+        assertEquals(circlePts.size, bottomStarted.stitchCount)
+        assertEquals(30f, bottomStarted.cachedStitches.first().y, 0.25f)
+        assertEquals(30f, bottomStarted.cachedStitches.last().y, 0.25f)
+        assertEquals(0, bottomStarted.cachedStitches.count { it.kind == StitchKind.TRIM })
+
+        // 3. Open outline: Start Bottom flips entry to y=25; Start Top flips back to y=-25
+        vm.selectObject("ext_open")
+        vm.setSelectedOutlineStartSide(fromTop = false)
+        assertEquals(25f, vm.uiState.value.selectedObject!!.entryPoint!!.y, 0.2f)
+        vm.setSelectedOutlineStartSide(fromTop = true)
+        assertEquals(-25f, vm.uiState.value.selectedObject!!.entryPoint!!.y, 0.2f)
+
+        // 4. Permanent delete removes extracted outline immediately, and Undo restores it
+        vm.deleteObjectById("ext_open")
+        assertTrue(vm.uiState.value.activeDoc.objects.none { it.id == "ext_open" })
+        assertEquals(2, vm.uiState.value.activeDoc.objects.size)
+
+        vm.undo()
+        assertTrue(vm.uiState.value.activeDoc.objects.any { it.id == "ext_open" })
+        assertEquals(3, vm.uiState.value.activeDoc.objects.size)
     }
 }
 

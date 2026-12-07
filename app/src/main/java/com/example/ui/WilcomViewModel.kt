@@ -137,6 +137,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     private var playbackJob: Job? = null
     private var autoInnerJob: Job? = null
     private var splitColorJob: Job? = null
+    private var extractOutlineJob: Job? = null
+    private var isolatePartJob: Job? = null
     private var nextDesignCounter = 2
     private var viewportWidthPx: Float = 800f
     private var viewportHeightPx: Float = 800f
@@ -253,7 +255,13 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectTool(tool: ToolMode) {
+        val stopSlowRedraw = (tool == ToolMode.EXTRACT_OUTLINE || tool == ToolMode.MANUAL_CONTOUR) &&
+            _uiState.value.slowRedraw.active
+        if (stopSlowRedraw) {
+            playbackJob?.cancel()
+        }
         _uiState.update {
+            val ar = it.arabicUi
             it.copy(
                 activeTool = tool,
                 draftPoints = emptyList(),
@@ -261,7 +269,18 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 pendingLeftPoint = null,
                 manualContourPoints = emptyList(),
                 measureStart = null,
-                measureEnd = null
+                measureEnd = null,
+                slowRedraw = if (stopSlowRedraw) {
+                    SlowRedrawState(active = false, isPlaying = false, currentStitchIndex = 0)
+                } else it.slowRedraw,
+                statusMessage = when (tool) {
+                    ToolMode.EXTRACT_OUTLINE -> if (ar) {
+                        "اضغط مباشرة على التحديد أو البرواز في الرسمة لنزعه وعزله"
+                    } else {
+                        "Tap directly on an outline or border stitch to extract it"
+                    }
+                    else -> it.statusMessage
+                }
             )
         }
     }
@@ -3291,7 +3310,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun isolateInnerSelectionAsPart() {
+    fun isolateInnerSelectionAsPart(asExtractedOutline: Boolean = false) {
         if (!guardEditUnlocked()) return
         val state = _uiState.value
         val inner = state.activeInnerSelection ?: return
@@ -3311,71 +3330,110 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val openManualPoly = manualContour?.let {
             if (it.size > 1 && it.first() == it.last()) it.dropLast(1) else it
         }
-        var partCounter = doc.objects.size + 1
-        val newObjects = ArrayList<EmbroideryObject>(doc.objects.size + 4)
-        val isolatedIds = LinkedHashSet<String>()
 
-        for (obj in doc.objects) {
-            if (!obj.visible || obj.locked || obj.id !in targetIds || obj.cachedStitches.isEmpty()) {
-                newObjects.add(obj)
-                continue
-            }
-            val normalStitches = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
-            val allInside = if (openManualPoly != null && openManualPoly.size >= 3) {
-                normalStitches.isNotEmpty() && normalStitches.all { st ->
-                    WilcomStudioAutoInnerEngine.isPointInPolygon(st.x, st.y, openManualPoly)
+        fun computeIsolated(): Pair<List<EmbroideryObject>, LinkedHashSet<String>> {
+            var partCounter = doc.objects.size + 1
+            var extractNum = doc.objects.count { it.groupId == "extracted_outline" } + 1
+            val newObjects = ArrayList<EmbroideryObject>(doc.objects.size + 4)
+            val isolatedIds = LinkedHashSet<String>()
+
+            for (obj in doc.objects) {
+                if (!obj.visible || obj.locked || obj.id !in targetIds || obj.cachedStitches.isEmpty()) {
+                    newObjects.add(obj)
+                    continue
                 }
-            } else {
-                normalStitches.isNotEmpty() && normalStitches.all { st ->
-                    st.x in innerRect.left..innerRect.right && st.y in innerRect.top..innerRect.bottom
-                }
-            }
-            if (allInside) {
-                newObjects.add(obj)
-                isolatedIds.add(obj.id)
-                continue
-            }
-
-            val partName = if (ar) {
-                if (inner.isManualContour) "كونتور يدوي ${partCounter++}" else "تحديد داخلي ${partCounter++}"
-            } else {
-                if (inner.isManualContour) "Contour Part ${partCounter++}" else "Inner Part ${partCounter++}"
-            }
-            val extracted = if (openManualPoly != null && openManualPoly.size >= 3) {
-                StitchEngine.extractPartInContour(obj, openManualPoly, partName)
-            } else {
-                StitchEngine.extractPartInRect(obj, innerRect, partName)
-            }
-            if (extracted != null) {
-                newObjects.addAll(extracted.remainingObjects)
-                newObjects.add(extracted.isolatedPart)
-                isolatedIds.add(extracted.isolatedPart.id)
-            } else {
-                newObjects.add(obj)
-            }
-        }
-
-        if (isolatedIds.isEmpty()) {
-            _uiState.update {
-                it.copy(statusMessage = if (ar) "تعذر فصل الغرز الداخلية" else "Could not isolate inner stitches")
-            }
-            return
-        }
-
-        updateActiveDoc { cur -> cur.copy(objects = newObjects) }
-        val isolatedCount = newObjects.filter { it.id in isolatedIds }.sumOf { it.stitchCount }
-        _uiState.update {
-            it.copy(
-                activeTool = if (inner.isManualContour) ToolMode.SELECT else it.activeTool,
-                selectedObjectIds = isolatedIds,
-                activeOuterClipBoundsMm = null,
-                activeInnerSelection = null,
-                statusMessage = if (ar) {
-                    "تم فصل الجزء المحدد ($isolatedCount غرزة) — جاهز للتحريك والتعديل"
+                val normalStitches = obj.cachedStitches.filter { it.kind == StitchKind.NORMAL }
+                val allInside = if (openManualPoly != null && openManualPoly.size >= 3) {
+                    normalStitches.isNotEmpty() && normalStitches.all { st ->
+                        WilcomStudioAutoInnerEngine.isPointInPolygon(st.x, st.y, openManualPoly)
+                    }
                 } else {
-                    "Isolated selected contour ($isolatedCount st) — ready to move/edit"
+                    normalStitches.isNotEmpty() && normalStitches.all { st ->
+                        st.x in innerRect.left..innerRect.right && st.y in innerRect.top..innerRect.bottom
+                    }
                 }
-            )
+                if (allInside) {
+                    val prepared = if (asExtractedOutline) {
+                        obj.copy(
+                            name = if (ar) "تحديد منزوع ${extractNum++}" else "Extracted Outline ${extractNum++}",
+                            groupId = "extracted_outline",
+                            trimBeforeEntry = false
+                        )
+                    } else obj
+                    newObjects.add(prepared)
+                    isolatedIds.add(prepared.id)
+                    continue
+                }
+
+                val partName = if (asExtractedOutline) {
+                    if (ar) "تحديد منزوع ${extractNum++}" else "Extracted Outline ${extractNum++}"
+                } else if (ar) {
+                    if (inner.isManualContour) "كونتور يدوي ${partCounter++}" else "تحديد داخلي ${partCounter++}"
+                } else {
+                    if (inner.isManualContour) "Contour Part ${partCounter++}" else "Inner Part ${partCounter++}"
+                }
+                val extracted = if (openManualPoly != null && openManualPoly.size >= 3) {
+                    StitchEngine.extractPartInContour(obj, openManualPoly, partName)
+                } else {
+                    StitchEngine.extractPartInRect(obj, innerRect, partName)
+                }
+                if (extracted != null) {
+                    newObjects.addAll(extracted.remainingObjects)
+                    val partObj = if (asExtractedOutline) {
+                        extracted.isolatedPart.copy(groupId = "extracted_outline", trimBeforeEntry = false)
+                    } else extracted.isolatedPart
+                    newObjects.add(partObj)
+                    isolatedIds.add(partObj.id)
+                } else {
+                    newObjects.add(obj)
+                }
+            }
+            return newObjects to isolatedIds
+        }
+
+        fun applyIsolated(newObjects: List<EmbroideryObject>, isolatedIds: LinkedHashSet<String>) {
+            if (isolatedIds.isEmpty()) {
+                _uiState.update {
+                    it.copy(statusMessage = if (ar) "تعذر فصل الغرز الداخلية" else "Could not isolate inner stitches")
+                }
+                return
+            }
+            updateActiveDoc { cur -> cur.copy(objects = newObjects) }
+            val isolatedCount = newObjects.filter { it.id in isolatedIds }.sumOf { it.stitchCount }
+            _uiState.update {
+                it.copy(
+                    activeTool = if (asExtractedOutline || inner.isManualContour) ToolMode.SELECT else it.activeTool,
+                    selectedObjectIds = isolatedIds,
+                    activeOuterClipBoundsMm = null,
+                    activeInnerSelection = null,
+                    view = if (asExtractedOutline) it.view.copy(showStartEndMarkers = true) else it.view,
+                    dockers = if (asExtractedOutline) it.dockers.copy(colorObjectList = true) else it.dockers,
+                    statusMessage = if (asExtractedOutline) {
+                        if (ar) "تم نزع التحديد وعزله كعنصر مستقل في قائمة الكائنات ($isolatedCount غرزة)"
+                        else "Isolated outline into Color-Object List ($isolatedCount st)"
+                    } else if (ar) {
+                        "تم فصل الجزء المحدد ($isolatedCount غرزة) — جاهز للتحريك والتعديل"
+                    } else {
+                        "Isolated selected contour ($isolatedCount st) — ready to move/edit"
+                    }
+                )
+            }
+        }
+
+        val totalStitches = computeVisibleStitchCount(doc)
+        if (totalStitches <= 25_000) {
+            val (newObjects, isolatedIds) = computeIsolated()
+            applyIsolated(newObjects, isolatedIds)
+        } else {
+            isolatePartJob?.cancel()
+            isolatePartJob = viewModelScope.launch(Dispatchers.Default) {
+                val (newObjects, isolatedIds) = computeIsolated()
+                withContext(Dispatchers.Main) {
+                    if (_uiState.value.activeDoc.id == doc.id && !_uiState.value.editLocked) {
+                        applyIsolated(newObjects, isolatedIds)
+                    }
+                }
+            }
         }
     }
 
@@ -3777,6 +3835,12 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     fun extractOutlineAtCanvasPoint(pointMm: PointMm) {
         if (!guardEditUnlocked()) return
+        if (_uiState.value.slowRedraw.active) {
+            playbackJob?.cancel()
+            _uiState.update {
+                it.copy(slowRedraw = SlowRedrawState(active = false, isPlaying = false, currentStitchIndex = 0))
+            }
+        }
         val state = _uiState.value
         val doc = state.activeDoc
         val ar = state.arabicUi
@@ -3816,7 +3880,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val totalStitches = computeVisibleStitchCount(doc)
-        if (totalStitches <= 15_000) {
+        if (totalStitches <= 2_000) {
             applyExtraction(
                 StitchEngine.extractOutlineAtPoint(
                     doc = doc,
@@ -3826,7 +3890,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 )
             )
         } else {
-            viewModelScope.launch(Dispatchers.Default) {
+            extractOutlineJob?.cancel()
+            extractOutlineJob = viewModelScope.launch(Dispatchers.Default) {
                 val res = StitchEngine.extractOutlineAtPoint(
                     doc = doc,
                     pointMm = pointMm,
@@ -3834,7 +3899,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     arabicUi = ar
                 )
                 withContext(Dispatchers.Main) {
-                    applyExtraction(res)
+                    if (_uiState.value.activeDoc.id == doc.id && !_uiState.value.editLocked) {
+                        applyExtraction(res)
+                    }
                 }
             }
         }
@@ -3845,34 +3912,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val ar = state.arabicUi
         if (state.activeInnerSelection != null) {
-            isolateInnerSelectionAsPart()
-            _uiState.update { st ->
-                val isolatedIds = st.selectedObjectIds
-                val relabeled = if (isolatedIds.isNotEmpty()) {
-                    var idx = st.activeDoc.objects.count { it.groupId == "extracted_outline" } + 1
-                    st.activeDoc.copy(
-                        objects = st.activeDoc.objects.map { o ->
-                            if (o.id in isolatedIds) {
-                                o.copy(
-                                    name = if (ar) "تحديد منزوع ${idx++}" else "Extracted Outline ${idx++}",
-                                    groupId = "extracted_outline",
-                                    trimBeforeEntry = false
-                                )
-                            } else o
-                        }
-                    )
-                } else st.activeDoc
-                st.copy(
-                    tabs = st.tabs.mapIndexed { i, d -> if (i == st.activeTabIndex) relabeled else d },
-                    view = st.view.copy(showStartEndMarkers = true),
-                    dockers = st.dockers.copy(colorObjectList = true),
-                    statusMessage = if (ar) {
-                        "تم نزع التحديد وعزله كعنصر مستقل في قائمة الكائنات"
-                    } else {
-                        "Isolated selection into Color-Object List for editing"
-                    }
-                )
-            }
+            isolateInnerSelectionAsPart(asExtractedOutline = true)
             return
         }
 
@@ -3953,6 +3993,43 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     if (reversedCount > 0) "Reversed start/end stitch path (no trims added)"
                     else "Object is locked — unlock first"
+                }
+            )
+        }
+    }
+
+    fun setSelectedOutlineStartSide(fromTop: Boolean, objectId: String? = null) {
+        if (!guardEditUnlocked()) return
+        val state = _uiState.value
+        val ar = state.arabicUi
+        val targetIds = if (objectId != null) setOf(objectId) else state.selectedObjectIds
+        if (targetIds.isEmpty()) {
+            _uiState.update {
+                it.copy(statusMessage = if (ar) "حدد التحديد المنزوع أولاً" else "Select an outline first")
+            }
+            return
+        }
+        var updatedCount = 0
+        updateActiveDoc { doc ->
+            doc.copy(
+                objects = doc.objects.map { obj ->
+                    if (obj.id in targetIds && !obj.locked) {
+                        updatedCount++
+                        StitchEngine.setOutlineStartFromTopOrBottom(obj, fromTop)
+                    } else obj
+                }
+            )
+        }
+        _uiState.update {
+            it.copy(
+                selectedObjectIds = targetIds,
+                view = it.view.copy(showStartEndMarkers = true),
+                statusMessage = if (updatedCount == 0) {
+                    if (ar) "العنصر مقفول — فك القفل أولاً" else "Object is locked — unlock first"
+                } else if (fromTop) {
+                    if (ar) "تم تحديد بداية مسار التحديد من الأعلى بدون مقصات" else "Outline start set from Top (no trims)"
+                } else {
+                    if (ar) "تم تحديد بداية مسار التحديد من الأسفل بدون مقصات" else "Outline start set from Bottom (no trims)"
                 }
             )
         }
