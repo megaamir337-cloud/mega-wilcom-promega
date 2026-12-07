@@ -65,7 +65,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,6 +79,7 @@ import com.example.model.TatamiPattern
 import com.example.model.UnderlayType
 import com.example.ui.WilcomUiState
 import com.example.ui.theme.StudioCobalt
+import com.example.util.LocaleNumberUtils
 import kotlin.math.roundToInt
 
 @Composable
@@ -758,28 +761,58 @@ private fun TransformPropertiesTab(
     onDeleteSelected: () -> Unit = {}
 ) {
     val bounds = remember(obj) { StitchEngine.boundsOfObject(obj) }
-    var wText by remember(obj.id, bounds.width) { mutableStateOf("%.1f".format(bounds.width)) }
-    var hText by remember(obj.id, bounds.height) { mutableStateOf("%.1f".format(bounds.height)) }
-    var xText by remember(obj.id, bounds.centerX) { mutableStateOf("%.1f".format(bounds.centerX)) }
-    var yText by remember(obj.id, bounds.centerY) { mutableStateOf("%.1f".format(bounds.centerY)) }
+    var wText by remember(obj.id, bounds.width) { mutableStateOf(LocaleNumberUtils.formatDecimal(bounds.width, 1)) }
+    var hText by remember(obj.id, bounds.height) { mutableStateOf(LocaleNumberUtils.formatDecimal(bounds.height, 1)) }
+    var xText by remember(obj.id, bounds.centerX) { mutableStateOf(LocaleNumberUtils.formatDecimal(bounds.centerX, 1)) }
+    var yText by remember(obj.id, bounds.centerY) { mutableStateOf(LocaleNumberUtils.formatDecimal(bounds.centerY, 1)) }
 
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(value = wText, onValueChange = { wText = it }, label = { Text(if (ar) "العرض (مم)" else "W (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
-        OutlinedTextField(value = hText, onValueChange = { hText = it }, label = { Text(if (ar) "الارتفاع (مم)" else "H (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+        OutlinedTextField(
+            value = wText,
+            onValueChange = { wText = it },
+            label = { Text(if (ar) "العرض (مم)" else "W (mm)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.weight(1f)
+        )
+        OutlinedTextField(
+            value = hText,
+            onValueChange = { hText = it },
+            label = { Text(if (ar) "الارتفاع (مم)" else "H (mm)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.weight(1f)
+        )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(value = xText, onValueChange = { xText = it }, label = { Text(if (ar) "س (مم)" else "X (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
-        OutlinedTextField(value = yText, onValueChange = { yText = it }, label = { Text(if (ar) "ص (مم)" else "Y (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+        OutlinedTextField(
+            value = xText,
+            onValueChange = { xText = it },
+            label = { Text(if (ar) "س (مم)" else "X (mm)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.weight(1f)
+        )
+        OutlinedTextField(
+            value = yText,
+            onValueChange = { yText = it },
+            label = { Text(if (ar) "ص (مم)" else "Y (mm)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.weight(1f)
+        )
     }
     Button(
         onClick = {
-            val w = wText.toFloatOrNull() ?: bounds.width
-            val h = hText.toFloatOrNull() ?: bounds.height
-            val cx = xText.toFloatOrNull() ?: bounds.centerX
-            val cy = yText.toFloatOrNull() ?: bounds.centerY
+            val w = (LocaleNumberUtils.parseLocalizedFloat(wText) ?: bounds.width).coerceAtLeast(1f)
+            val h = (LocaleNumberUtils.parseLocalizedFloat(hText) ?: bounds.height).coerceAtLeast(1f)
+            val cx = LocaleNumberUtils.parseLocalizedFloat(xText) ?: bounds.centerX
+            val cy = LocaleNumberUtils.parseLocalizedFloat(yText) ?: bounds.centerY
             onUpdateExactSize(w, h, cx, cy)
         },
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("props_apply_transform_btn")
     ) {
         Text(if (ar) "تطبيق الأبعاد" else "Apply Transform")
     }

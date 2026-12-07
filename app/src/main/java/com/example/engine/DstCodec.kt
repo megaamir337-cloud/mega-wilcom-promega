@@ -252,7 +252,7 @@ object DstCodec {
 
             if (b0 == 0x00 && b1 == 0x00 && b2 == 0xF3) break
             if ((b2 and 0xC3) == 0xC3) {
-                if (currentStitches.size >= 2) {
+                if (currentStitches.isNotEmpty()) {
                     parts.add(DstDecodedPart(colorIndex, currentStitches))
                 }
                 currentStitches = mutableListOf()
@@ -300,7 +300,7 @@ object DstCodec {
             } else {
                 if (inJumpChain) {
                     val jumpDist = kotlin.math.hypot(x - jumpStartX, y - jumpStartY)
-                    if (jumpDist >= jumpSplitThresholdMm && currentStitches.size >= 2) {
+                    if (jumpDist >= jumpSplitThresholdMm && currentStitches.isNotEmpty()) {
                         parts.add(DstDecodedPart(colorIndex, currentStitches))
                         currentStitches = mutableListOf()
                     }
@@ -311,7 +311,7 @@ object DstCodec {
                 currentStitches.add(PointMm(x, y))
             }
         }
-        if (currentStitches.size >= 2) {
+        if (currentStitches.isNotEmpty()) {
             parts.add(DstDecodedPart(colorIndex, currentStitches))
         }
         return parts
@@ -564,7 +564,7 @@ object DstCodec {
             when {
                 cmd in 9..23 -> {
                     // Color / needle change
-                    if (currentStitches.size >= 2) {
+                    if (currentStitches.isNotEmpty()) {
                         parts.add(DstDecodedPart(colorIndex, currentStitches))
                     }
                     currentStitches = mutableListOf()
@@ -587,7 +587,7 @@ object DstCodec {
                     // NORMAL Stitch (cmd == 0)
                     if (inJumpChain) {
                         val jumpDist = kotlin.math.hypot(x - jumpStartX, y - jumpStartY)
-                        if (jumpDist >= jumpSplitThresholdMm && currentStitches.size >= 2) {
+                        if (jumpDist >= jumpSplitThresholdMm && currentStitches.isNotEmpty()) {
                             parts.add(DstDecodedPart(colorIndex, currentStitches))
                             currentStitches = mutableListOf()
                         }
@@ -599,7 +599,7 @@ object DstCodec {
                 }
             }
         }
-        if (currentStitches.size >= 2) {
+        if (currentStitches.isNotEmpty()) {
             parts.add(DstDecodedPart(colorIndex, currentStitches))
         }
         return parts

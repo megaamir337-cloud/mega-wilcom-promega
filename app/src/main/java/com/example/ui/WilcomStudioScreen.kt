@@ -499,7 +499,11 @@ fun WilcomStudioScreen(
                                 val targetId = state.selectedObjectIds.firstOrNull()
                                 if (targetId != null) viewModel.deleteObjectById(targetId)
                                 else viewModel.deleteSelected()
-                            }
+                            },
+                            onBeginScaleDrag = { viewModel.beginScaleDragSession() },
+                            onScaleDragPreview = { sx, sy, piv -> viewModel.updateScaleDragPreview(sx, sy, piv) },
+                            onCommitScaleDrag = { sx, sy, piv -> viewModel.commitScaleDragSession(sx, sy, piv) },
+                            onCancelScaleDrag = { viewModel.cancelScaleDragSession() }
                         )
 
                         // On compact portrait screens, dockers slide over right edge
@@ -731,15 +735,7 @@ fun WilcomStudioScreen(
     if (showResizeDialog) {
         val selectedObjs = state.activeDoc.objects.filter { it.id in state.selectedObjectIds }
         val selBounds = if (selectedObjs.isNotEmpty()) {
-            val allPts = selectedObjs.flatMap { it.cachedStitches }
-            if (allPts.isNotEmpty()) {
-                RectMm(
-                    left = allPts.minOf { it.x },
-                    top = allPts.minOf { it.y },
-                    right = allPts.maxOf { it.x },
-                    bottom = allPts.maxOf { it.y }
-                )
-            } else null
+            StitchEngine.boundsOfObjects(selectedObjs).takeIf { it.width > 0f || it.height > 0f }
         } else null
         ResizeDesignDialog(
             doc = state.activeDoc,

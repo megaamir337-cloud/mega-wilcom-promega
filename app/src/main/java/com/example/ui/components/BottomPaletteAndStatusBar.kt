@@ -214,7 +214,13 @@ fun BottomPaletteAndStatusBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                StatusCell(if (ar) "س:%.1f ص:%.1f".format(state.cursorMm.x, state.cursorMm.y) else "X:%.1f Y:%.1f".format(state.cursorMm.x, state.cursorMm.y))
+                StatusCell(
+                    if (ar) {
+                        "س:${com.example.util.LocaleNumberUtils.formatDecimal(state.cursorMm.x, 1)} ص:${com.example.util.LocaleNumberUtils.formatDecimal(state.cursorMm.y, 1)}"
+                    } else {
+                        "X:${com.example.util.LocaleNumberUtils.formatDecimal(state.cursorMm.x, 1)} Y:${com.example.util.LocaleNumberUtils.formatDecimal(state.cursorMm.y, 1)}"
+                    }
+                )
                 Surface(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
@@ -223,7 +229,11 @@ fun BottomPaletteAndStatusBar(
                     color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     Text(
-                        text = if (ar) "ع:%.1f×ط:%.1f مم".format(bounds.width, bounds.height) else "W:%.1f×H:%.1f mm".format(bounds.width, bounds.height),
+                        text = if (ar) {
+                            "ع:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.width, 1)}×ط:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.height, 1)} مم"
+                        } else {
+                            "W:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.width, 1)}×H:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.height, 1)} mm"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

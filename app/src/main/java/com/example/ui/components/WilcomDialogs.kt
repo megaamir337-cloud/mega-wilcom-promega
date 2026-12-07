@@ -53,7 +53,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DesignEntity
@@ -73,6 +75,7 @@ import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCobalt
 import com.example.ui.theme.StudioHoopRed
 import com.example.ui.theme.StudioSelectGreen
+import com.example.util.LocaleNumberUtils
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -1037,7 +1040,7 @@ fun ResizeDesignDialog(
     onConfirm: (sx: Float, sy: Float, wholeDesign: Boolean, centerAtOrigin: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var wholeDesign by remember { mutableStateOf(!hasSelection) }
+    var wholeDesign by remember(doc.id, hasSelection) { mutableStateOf(!hasSelection) }
     var lockAspect by remember { mutableStateOf(false) }
     var centerAtOrigin by remember { mutableStateOf(true) }
 
@@ -1047,13 +1050,23 @@ fun ResizeDesignDialog(
     val origW = baseBounds.width.coerceAtLeast(1f)
     val origH = baseBounds.height.coerceAtLeast(1f)
 
-    var widthText by remember(wholeDesign, origW) { mutableStateOf("%.1f".format(origW)) }
-    var heightText by remember(wholeDesign, origH) { mutableStateOf("%.1f".format(origH)) }
+    var widthText by remember(doc.id, wholeDesign, origW) {
+        mutableStateOf(LocaleNumberUtils.formatDecimal(origW, 1))
+    }
+    var heightText by remember(doc.id, wholeDesign, origH) {
+        mutableStateOf(LocaleNumberUtils.formatDecimal(origH, 1))
+    }
 
-    val parsedW = widthText.toFloatOrNull()?.coerceIn(1f, 600f) ?: origW
-    val parsedH = heightText.toFloatOrNull()?.coerceIn(1f, 600f) ?: origH
-    val pctW = ((parsedW / origW) * 100f).roundToInt()
-    val pctH = ((parsedH / origH) * 100f).roundToInt()
+    val parsedW = (LocaleNumberUtils.parseLocalizedFloat(widthText) ?: origW).coerceIn(1f, 600f)
+    val parsedH = (LocaleNumberUtils.parseLocalizedFloat(heightText) ?: origH).coerceIn(1f, 600f)
+    val sxRatio = (parsedW / origW).coerceIn(0.08f, 12f)
+    val syRatio = (parsedH / origH).coerceIn(0.08f, 12f)
+    val pctW = (sxRatio * 100f).roundToInt()
+    val pctH = (syRatio * 100f).roundToInt()
+    val currentStitches = doc.totalStitches
+    val estimatedStitches = remember(currentStitches, sxRatio, syRatio) {
+        if (currentStitches <= 0) 0 else (currentStitches * (sxRatio * syRatio)).roundToInt().coerceAtLeast(1)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1061,7 +1074,7 @@ fun ResizeDesignDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 430.dp)
+                    .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1085,30 +1098,36 @@ fun ResizeDesignDialog(
                         onValueChange = { v ->
                             widthText = v
                             if (lockAspect) {
-                                val nw = v.toFloatOrNull()
+                                val nw = LocaleNumberUtils.parseLocalizedFloat(v)
                                 if (nw != null && nw > 0f) {
-                                    heightText = "%.1f".format(origH * (nw / origW))
+                                    heightText = LocaleNumberUtils.formatDecimal(origH * (nw / origW), 1)
                                 }
                             }
                         },
                         label = { Text(if (arabicUi) "العرض (مم) $pctW%" else "Width mm ($pctW%)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("resize_width_input")
                     )
                     OutlinedTextField(
                         value = heightText,
                         onValueChange = { v ->
                             heightText = v
                             if (lockAspect) {
-                                val nh = v.toFloatOrNull()
+                                val nh = LocaleNumberUtils.parseLocalizedFloat(v)
                                 if (nh != null && nh > 0f) {
-                                    widthText = "%.1f".format(origW * (nh / origH))
+                                    widthText = LocaleNumberUtils.formatDecimal(origW * (nh / origH), 1)
                                 }
                             }
                         },
                         label = { Text(if (arabicUi) "الطول (مم) $pctH%" else "Height mm ($pctH%)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("resize_height_input")
                     )
                 }
 
@@ -1119,27 +1138,27 @@ fun ResizeDesignDialog(
                 )
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ChoiceChip(if (arabicUi) "عرض -20%" else "W -20%", false) {
-                        widthText = "%.1f".format(parsedW * 0.8f)
-                        if (lockAspect) heightText = "%.1f".format(parsedH * 0.8f)
+                        widthText = LocaleNumberUtils.formatDecimal(parsedW * 0.8f, 1)
+                        if (lockAspect) heightText = LocaleNumberUtils.formatDecimal(parsedH * 0.8f, 1)
                     }
                     ChoiceChip(if (arabicUi) "عرض +25%" else "W +25%", false) {
-                        widthText = "%.1f".format(parsedW * 1.25f)
-                        if (lockAspect) heightText = "%.1f".format(parsedH * 1.25f)
+                        widthText = LocaleNumberUtils.formatDecimal(parsedW * 1.25f, 1)
+                        if (lockAspect) heightText = LocaleNumberUtils.formatDecimal(parsedH * 1.25f, 1)
                     }
                     ChoiceChip(if (arabicUi) "طول -20%" else "H -20%", false) {
-                        heightText = "%.1f".format(parsedH * 0.8f)
-                        if (lockAspect) widthText = "%.1f".format(parsedW * 0.8f)
+                        heightText = LocaleNumberUtils.formatDecimal(parsedH * 0.8f, 1)
+                        if (lockAspect) widthText = LocaleNumberUtils.formatDecimal(parsedW * 0.8f, 1)
                     }
                     ChoiceChip(if (arabicUi) "طول +25%" else "H +25%", false) {
-                        heightText = "%.1f".format(parsedH * 1.25f)
-                        if (lockAspect) widthText = "%.1f".format(parsedW * 1.25f)
+                        heightText = LocaleNumberUtils.formatDecimal(parsedH * 1.25f, 1)
+                        if (lockAspect) widthText = LocaleNumberUtils.formatDecimal(parsedW * 1.25f, 1)
                     }
                 }
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(50, 75, 90, 115, 135, 150, 200).forEach { pct ->
-                        ChoiceChip("$pct%", false) {
-                            widthText = "%.1f".format(origW * pct / 100f)
-                            heightText = "%.1f".format(origH * pct / 100f)
+                        ChoiceChip("$pct%", pctW == pct && pctH == pct) {
+                            widthText = LocaleNumberUtils.formatDecimal(origW * pct / 100f, 1)
+                            heightText = LocaleNumberUtils.formatDecimal(origH * pct / 100f, 1)
                         }
                     }
                 }
@@ -1152,15 +1171,34 @@ fun ResizeDesignDialog(
                     )
                     Switch(checked = centerAtOrigin, onCheckedChange = { centerAtOrigin = it })
                 }
-                Text(
-                    text = if (arabicUi) {
-                        "تعديل تلقائي للغرز: التصغير ينقص الغرز بواقعية والتكبير يزودها للحفاظ على جودة الكثافة"
-                    } else {
-                        "Auto Stitch Processor: shrinking reduces stitches and enlarging adds stitches realistically"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = StudioCobalt.copy(alpha = 0.10f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (arabicUi) {
+                                "الأبعاد الجديدة: ${LocaleNumberUtils.formatDecimal(parsedW, 1)} × ${LocaleNumberUtils.formatDecimal(parsedH, 1)} مم ($pctW% × $pctH%)"
+                            } else {
+                                "Target Size: ${LocaleNumberUtils.formatDecimal(parsedW, 1)} × ${LocaleNumberUtils.formatDecimal(parsedH, 1)} mm ($pctW% × $pctH%)"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = StudioCobalt
+                        )
+                        if (currentStitches > 0) {
+                            Text(
+                                text = if (arabicUi) {
+                                    "تعديل حقيقي للغرز والصفوف: ~$currentStitches ← ~$estimatedStitches غرزة (مع ثبات البداية الأصلية)"
+                                } else {
+                                    "Real stitch/row scaling: ~$currentStitches -> ~$estimatedStitches st (start preserved)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1679,7 +1717,7 @@ fun LeadInJumpDialog(
             (hypot(existingOffset.x, existingOffset.y) / 10f).coerceIn(1f, 30f)
         } else 5.0f
     }
-    var distanceCmText by remember { mutableStateOf("%.1f".format(initialDistCm)) }
+    var distanceCmText by remember { mutableStateOf(LocaleNumberUtils.formatDecimal(initialDistCm, 1)) }
     var selectedDir by remember {
         mutableStateOf(
             when {
@@ -1693,7 +1731,7 @@ fun LeadInJumpDialog(
     }
     var fromHoopCenter by remember { mutableStateOf(false) }
 
-    val parsedCm = distanceCmText.toFloatOrNull()?.coerceIn(0f, 30f) ?: 5.0f
+    val parsedCm = (LocaleNumberUtils.parseLocalizedFloat(distanceCmText) ?: 5.0f).coerceIn(0f, 30f)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1727,7 +1765,7 @@ fun LeadInJumpDialog(
                             selected = active
                         ) {
                             fromHoopCenter = false
-                            distanceCmText = "%.1f".format(cm)
+                            distanceCmText = LocaleNumberUtils.formatDecimal(cm, 1)
                         }
                     }
                 }
@@ -1739,6 +1777,7 @@ fun LeadInJumpDialog(
                             onValueChange = { distanceCmText = it },
                             label = { Text(if (arabicUi) "مسافة الجامب (سم)" else "Jump (cm)") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f)
                         )
                         Text(
@@ -1749,7 +1788,7 @@ fun LeadInJumpDialog(
                     }
                     Slider(
                         value = parsedCm.coerceIn(1f, 25f),
-                        onValueChange = { distanceCmText = "%.1f".format(it) },
+                        onValueChange = { distanceCmText = LocaleNumberUtils.formatDecimal(it, 1) },
                         valueRange = 1f..25f
                     )
 

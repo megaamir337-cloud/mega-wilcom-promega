@@ -322,6 +322,10 @@ fun EmbroideryCanvasViewport(
     onSetExtractedStartFromBottom: () -> Unit = {},
     onReverseExtractedPath: () -> Unit = {},
     onDeleteExtractedPermanently: () -> Unit = {},
+    onBeginScaleDrag: () -> Unit = onCommitDragUndo,
+    onScaleDragPreview: (Float, Float, PointMm) -> Unit = onScaleSelected,
+    onCommitScaleDrag: (Float, Float, PointMm) -> Unit = { _, _, _ -> },
+    onCancelScaleDrag: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val doc = state.activeDoc
@@ -412,6 +416,11 @@ fun EmbroideryCanvasViewport(
     var activeReshapeIsRailB by remember { mutableStateOf(false) }
     var activeReshapeNodeIdx by remember { mutableStateOf(-1) }
     var lastRotateAngle by remember { mutableStateOf(0f) }
+    var scaleStartPivot by remember { mutableStateOf(PointMm(0f, 0f)) }
+    var scaleStartWidth by remember { mutableFloatStateOf(10f) }
+    var scaleStartHeight by remember { mutableFloatStateOf(10f) }
+    var scaleLastSx by remember { mutableFloatStateOf(1f) }
+    var scaleLastSy by remember { mutableFloatStateOf(1f) }
 
     val colorMap = remember(doc.palette) {
         doc.palette.associate { it.index to Color(it.argb) }
@@ -733,7 +742,8 @@ fun EmbroideryCanvasViewport(
                                         ToolMode.SELECT -> {
                                             val sel = s.selectedObject
                                             if (sel != null && !sel.locked) {
-                                                val b = StitchEngine.boundsOfObject(sel)
+                                                val selObjs = curDoc.objects.filter { it.id in s.selectedObjectIds && !it.locked }
+                                                val b = if (selObjs.isNotEmpty()) StitchEngine.boundsOfObjects(selObjs) else StitchEngine.boundsOfObject(sel)
                                                 val handleTol = (22f / scale).coerceAtLeast(4.5f)
                                                 val rotHandle = PointMm(b.centerX, b.top - (26f / scale).coerceAtLeast(6f))
                                                 val brHandle = PointMm(b.right, b.bottom)
@@ -744,10 +754,16 @@ fun EmbroideryCanvasViewport(
                                                         onCommitDragUndo()
                                                     }
                                                     hypot(mm.x - brHandle.x, mm.y - brHandle.y) <= handleTol -> {
+                                                        scaleStartPivot = PointMm(b.left, b.top)
+                                                        scaleStartWidth = b.width.coerceAtLeast(1f)
+                                                        scaleStartHeight = b.height.coerceAtLeast(1f)
+                                                        scaleLastSx = 1f
+                                                        scaleLastSy = 1f
                                                         dragMode = DragMode.SCALE_BR
-                                                        onCommitDragUndo()
+                                                        onBeginScaleDrag()
                                                     }
-                                                    StitchEngine.hitTest(sel, mm, toleranceMm = 4f) -> {
+                                                    StitchEngine.hitTest(sel, mm, toleranceMm = 4f) ||
+                                                        selObjs.any { StitchEngine.hitTest(it, mm, toleranceMm = 4f) } -> {
                                                         dragMode = DragMode.MOVE
                                                         onCommitDragUndo()
                                                     }
@@ -796,15 +812,13 @@ fun EmbroideryCanvasViewport(
                                     when (dragMode) {
                                         DragMode.MOVE -> onTranslateSelected(dx, dy)
                                         DragMode.SCALE_BR -> {
-                                            val selObjs = s.activeDoc.objects.filter { it.id in s.selectedObjectIds && !it.locked }
-                                            if (selObjs.isEmpty()) return@detectDragGestures
-                                            val b = StitchEngine.boundsOfObjects(selObjs)
-                                            val pivot = PointMm(b.left, b.top)
-                                            val curW = (mm.x - pivot.x).coerceAtLeast(4f)
-                                            val curH = (mm.y - pivot.y).coerceAtLeast(4f)
-                                            val sx = (curW / b.width.coerceAtLeast(1f)).coerceIn(0.5f, 2.0f)
-                                            val sy = (curH / b.height.coerceAtLeast(1f)).coerceIn(0.5f, 2.0f)
-                                            onScaleSelected(sx, sy, pivot)
+                                            val curW = (mm.x - scaleStartPivot.x).coerceAtLeast(4f)
+                                            val curH = (mm.y - scaleStartPivot.y).coerceAtLeast(4f)
+                                            val sx = (curW / scaleStartWidth).coerceIn(0.15f, 6.0f)
+                                            val sy = (curH / scaleStartHeight).coerceIn(0.15f, 6.0f)
+                                            scaleLastSx = sx
+                                            scaleLastSy = sy
+                                            onScaleDragPreview(sx, sy, scaleStartPivot)
                                         }
                                         DragMode.ROTATE -> {
                                             val selObjs = s.activeDoc.objects.filter { it.id in s.selectedObjectIds && !it.locked }
@@ -898,10 +912,15 @@ fun EmbroideryCanvasViewport(
                                         if (pts.size >= 3) {
                                             onFinishManualContour(pts, true)
                                         }
+                                    } else if (dragMode == DragMode.SCALE_BR) {
+                                        onCommitScaleDrag(scaleLastSx, scaleLastSy, scaleStartPivot)
                                     }
                                     dragMode = DragMode.NONE
                                 },
                                 onDragCancel = {
+                                    if (dragMode == DragMode.SCALE_BR) {
+                                        onCancelScaleDrag()
+                                    }
                                     primitiveStartMm = null
                                     primitiveEndMm = null
                                     zoomBoxStartMm = null

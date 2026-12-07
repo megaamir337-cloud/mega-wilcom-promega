@@ -36,6 +36,7 @@ import com.example.model.ToolMode
 import com.example.model.UnderlayType
 import com.example.selection.DesignAutoInnerSelection
 import com.example.selection.WilcomStudioAutoInnerEngine
+import com.example.util.LocaleNumberUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -139,6 +140,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     private var splitColorJob: Job? = null
     private var extractOutlineJob: Job? = null
     private var isolatePartJob: Job? = null
+    private var scaleDragJob: Job? = null
+    private var scaleDragBaselineDoc: DesignDocument? = null
+    private var scaleDragTargetIds: Set<String> = emptySet()
     private var nextDesignCounter = 2
     private var viewportWidthPx: Float = 800f
     private var viewportHeightPx: Float = 800f
@@ -293,7 +297,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 doc.copy(
                     objects = doc.objects.map { obj ->
                         if (obj.id in state.selectedObjectIds && !obj.locked) {
-                            StitchEngine.regenerate(obj.copy(colorIndex = colorIndex))
+                            if (obj.geometry is ObjectGeometry.RawStitchBlock && obj.cachedStitches.isNotEmpty()) {
+                                obj.copy(
+                                    colorIndex = colorIndex,
+                                    cachedStitches = obj.cachedStitches.map { st -> st.copy(colorIndex = colorIndex) }
+                                )
+                            } else {
+                                StitchEngine.regenerate(obj.copy(colorIndex = colorIndex))
+                            }
                         } else obj
                     }
                 )
@@ -711,12 +722,16 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val ids = _uiState.value.selectedObjectIds
         if (ids.isEmpty()) return
         updateActiveDoc(recordUndo = recordUndo) { doc ->
+            val coversAll = doc.objects.none { !it.locked && it.visible && it.id !in ids }
+            val shiftAutoAnchors = coversAll && doc.startEndMode == StartEndMode.AUTO_FIRST_LAST
             doc.copy(
                 objects = doc.objects.map { obj ->
                     if (obj.id in ids && !obj.locked) {
                         StitchEngine.translateObjectFast(obj, dx, dy)
                     } else obj
-                }
+                },
+                startAnchor = if (shiftAutoAnchors) doc.startAnchor?.let { PointMm(it.x + dx, it.y + dy) } else doc.startAnchor,
+                endAnchor = if (shiftAutoAnchors) doc.endAnchor?.let { PointMm(it.x + dx, it.y + dy) } else doc.endAnchor
             )
         }
         _uiState.update { st ->
@@ -763,17 +778,161 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(canUndo = true, canRedo = false) }
     }
 
+    fun beginScaleDragSession() {
+        if (!guardEditUnlocked()) return
+        if (scaleDragBaselineDoc != null) return
+        val state = _uiState.value
+        val doc = state.activeDoc
+        pushUndo(doc)
+        scaleDragBaselineDoc = doc
+        scaleDragTargetIds = state.selectedObjectIds
+        _uiState.update { it.copy(canUndo = true, canRedo = false) }
+    }
+
+    fun updateScaleDragPreview(sx: Float, sy: Float, pivot: PointMm) {
+        if (_uiState.value.editLocked) return
+        val baseDoc = scaleDragBaselineDoc ?: _uiState.value.activeDoc
+        val targetIds = if (scaleDragTargetIds.isNotEmpty()) scaleDragTargetIds else _uiState.value.selectedObjectIds
+        if (targetIds.isEmpty()) return
+        val safeSx = sx.coerceIn(0.08f, 12f)
+        val safeSy = sy.coerceIn(0.08f, 12f)
+        val coversAll = baseDoc.objects.none { !it.locked && it.visible && it.id !in targetIds }
+        fun scaleAnchor(pt: PointMm?): PointMm? = when {
+            pt == null -> null
+            baseDoc.startEndMode == StartEndMode.CENTER_HOOP -> PointMm(0f, 0f)
+            coversAll -> PointMm(
+                pivot.x + (pt.x - pivot.x) * safeSx,
+                pivot.y + (pt.y - pivot.y) * safeSy
+            )
+            else -> pt
+        }
+        updateActiveDoc(recordUndo = false) {
+            baseDoc.copy(
+                objects = baseDoc.objects.map { obj ->
+                    if (obj.id in targetIds && !obj.locked) {
+                        StitchEngine.scaleObjectGeometryFast(obj, safeSx, safeSy, pivot)
+                    } else obj
+                },
+                startAnchor = scaleAnchor(baseDoc.startAnchor),
+                endAnchor = scaleAnchor(baseDoc.endAnchor)
+            )
+        }
+    }
+
+    fun commitScaleDragSession(sx: Float, sy: Float, pivot: PointMm) {
+        if (!guardEditUnlocked()) return
+        val baseDoc = scaleDragBaselineDoc
+        val targetIds = if (scaleDragTargetIds.isNotEmpty()) scaleDragTargetIds else _uiState.value.selectedObjectIds
+        scaleDragBaselineDoc = null
+        scaleDragTargetIds = emptySet()
+        if (baseDoc == null || targetIds.isEmpty()) return
+
+        val prevStitches = baseDoc.totalStitches
+        val safeSx = sx.coerceIn(0.08f, 12f)
+        val safeSy = sy.coerceIn(0.08f, 12f)
+        val coversAll = baseDoc.objects.none { !it.locked && it.visible && it.id !in targetIds }
+        fun scaleAnchor(pt: PointMm?): PointMm? = when {
+            pt == null -> null
+            baseDoc.startEndMode == StartEndMode.CENTER_HOOP -> PointMm(0f, 0f)
+            coversAll -> PointMm(
+                pivot.x + (pt.x - pivot.x) * safeSx,
+                pivot.y + (pt.y - pivot.y) * safeSy
+            )
+            else -> pt
+        }
+
+        val targetStitchLoad = baseDoc.objects
+            .filter { it.id in targetIds && !it.locked }
+            .sumOf { it.cachedStitches.size }
+
+        fun applyScaledDoc(scaledDoc: DesignDocument) {
+            updateActiveDoc(recordUndo = false) { scaledDoc }
+            val updatedDoc = _uiState.value.activeDoc
+            val newBounds = updatedDoc.bounds
+            val newStitches = updatedDoc.totalStitches
+            if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) {
+                refreshAutoInnerSelection(clearClip = true)
+            }
+            val ar = _uiState.value.arabicUi
+            val wStr = LocaleNumberUtils.formatDecimal(newBounds.width, 1)
+            val hStr = LocaleNumberUtils.formatDecimal(newBounds.height, 1)
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) {
+                        "تم تعديل الأبعاد: $wStr × $hStr مم • الغرز: $prevStitches ← $newStitches"
+                    } else {
+                        "Resized: $wStr × $hStr mm • Stitches: $prevStitches -> $newStitches"
+                    }
+                )
+            }
+        }
+
+        fun buildScaled(): DesignDocument = baseDoc.copy(
+            objects = baseDoc.objects.map { obj ->
+                if (obj.id in targetIds && !obj.locked) {
+                    StitchEngine.scaleObjectWithDensity(obj, safeSx, safeSy, pivot)
+                } else obj
+            },
+            startAnchor = scaleAnchor(baseDoc.startAnchor),
+            endAnchor = scaleAnchor(baseDoc.endAnchor),
+            leadInJumpOffsetMm = if (coversAll) {
+                baseDoc.leadInJumpOffsetMm?.let { PointMm(it.x * safeSx, it.y * safeSy) }
+            } else baseDoc.leadInJumpOffsetMm
+        )
+
+        if (targetStitchLoad <= 5_000) {
+            applyScaledDoc(buildScaled())
+        } else {
+            scaleDragJob?.cancel()
+            scaleDragJob = viewModelScope.launch(Dispatchers.Default) {
+                val scaledDoc = buildScaled()
+                withContext(Dispatchers.Main) {
+                    applyScaledDoc(scaledDoc)
+                }
+            }
+        }
+    }
+
+    fun cancelScaleDragSession() {
+        val baseDoc = scaleDragBaselineDoc ?: return
+        scaleDragBaselineDoc = null
+        scaleDragTargetIds = emptySet()
+        updateActiveDoc(recordUndo = false) { baseDoc }
+        val stack = undoStacks[baseDoc.id]
+        if (stack != null && stack.isNotEmpty()) {
+            stack.removeLast()
+            _uiState.update { it.copy(canUndo = stack.isNotEmpty()) }
+        }
+    }
+
     fun scaleSelected(sx: Float, sy: Float, pivot: PointMm, recordUndo: Boolean = false) {
         if (!guardEditUnlocked()) return
         val ids = _uiState.value.selectedObjectIds
         if (ids.isEmpty()) return
+        val safeSx = sx.coerceIn(0.08f, 12f)
+        val safeSy = sy.coerceIn(0.08f, 12f)
         updateActiveDoc(recordUndo = recordUndo) { doc ->
+            val coversAll = doc.objects.none { !it.locked && it.visible && it.id !in ids }
+            fun scaleAnchor(pt: PointMm?): PointMm? = when {
+                pt == null -> null
+                doc.startEndMode == StartEndMode.CENTER_HOOP -> PointMm(0f, 0f)
+                coversAll -> PointMm(
+                    pivot.x + (pt.x - pivot.x) * safeSx,
+                    pivot.y + (pt.y - pivot.y) * safeSy
+                )
+                else -> pt
+            }
             doc.copy(
                 objects = doc.objects.map { obj ->
                     if (obj.id in ids && !obj.locked) {
-                        StitchEngine.scaleObjectWithDensity(obj, sx, sy, pivot)
+                        StitchEngine.scaleObjectWithDensity(obj, safeSx, safeSy, pivot)
                     } else obj
-                }
+                },
+                startAnchor = scaleAnchor(doc.startAnchor),
+                endAnchor = scaleAnchor(doc.endAnchor),
+                leadInJumpOffsetMm = if (coversAll) {
+                    doc.leadInJumpOffsetMm?.let { PointMm(it.x * safeSx, it.y * safeSy) }
+                } else doc.leadInJumpOffsetMm
             )
         }
         if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
@@ -796,6 +955,30 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        fun rotateDoc(curDoc: DesignDocument, sharedPivot: PointMm, targetIds: Set<String>): DesignDocument {
+            val coversAll = curDoc.objects.none { !it.locked && it.visible && it.id !in targetIds }
+            val rad = deltaDeg * kotlin.math.PI.toFloat() / 180f
+            val c = kotlin.math.cos(rad)
+            val s = kotlin.math.sin(rad)
+            fun rotPt(pt: PointMm, piv: PointMm): PointMm {
+                val vx = pt.x - piv.x
+                val vy = pt.y - piv.y
+                return PointMm(piv.x + vx * c - vy * s, piv.y + vx * s + vy * c)
+            }
+            val shiftAuto = coversAll && curDoc.startEndMode == StartEndMode.AUTO_FIRST_LAST
+            return curDoc.copy(
+                objects = curDoc.objects.map { obj ->
+                    if (obj.id in targetIds) {
+                        StitchEngine.rotateObjectPreservingStitches(obj, deltaDeg, sharedPivot)
+                    } else obj
+                },
+                startAnchor = if (shiftAuto) curDoc.startAnchor?.let { rotPt(it, sharedPivot) } else curDoc.startAnchor,
+                endAnchor = if (shiftAuto) curDoc.endAnchor?.let { rotPt(it, sharedPivot) } else curDoc.endAnchor,
+                leadInJumpOffsetMm = if (coversAll) {
+                    curDoc.leadInJumpOffsetMm?.let { rotPt(it, PointMm(0f, 0f)) }
+                } else curDoc.leadInJumpOffsetMm
+            )
+        }
         val stitchLoad = targets.sumOf { it.cachedStitches.size }
         if (!recordUndo || stitchLoad <= 15_000) {
             updateActiveDoc(recordUndo = recordUndo) { curDoc ->
@@ -807,26 +990,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 if (curTargets.isEmpty()) return@updateActiveDoc curDoc
                 val sharedPivot = pivot ?: StitchEngine.boundsOfObjects(curTargets).center
                 val targetIds = curTargets.mapTo(HashSet(curTargets.size)) { it.id }
-                curDoc.copy(
-                    objects = curDoc.objects.map { obj ->
-                        if (obj.id in targetIds) {
-                            StitchEngine.rotateObjectPreservingStitches(obj, deltaDeg, sharedPivot)
-                        } else obj
-                    }
-                )
+                rotateDoc(curDoc, sharedPivot, targetIds)
             }
             if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
         } else {
             viewModelScope.launch(Dispatchers.Default) {
                 val sharedPivot = pivot ?: StitchEngine.boundsOfObjects(targets).center
                 val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
-                val rotated = doc.copy(
-                    objects = doc.objects.map { obj ->
-                        if (obj.id in targetIds) {
-                            StitchEngine.rotateObjectPreservingStitches(obj, deltaDeg, sharedPivot)
-                        } else obj
-                    }
-                )
+                val rotated = rotateDoc(doc, sharedPivot, targetIds)
                 withContext(Dispatchers.Main) {
                     updateActiveDoc(recordUndo = true) { rotated }
                     if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
@@ -852,31 +1023,42 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        fun mirrorDoc(curDoc: DesignDocument, sharedPivot: PointMm, targetIds: Set<String>): DesignDocument {
+            val coversAll = curDoc.objects.none { !it.locked && it.visible && it.id !in targetIds }
+            fun mirPt(pt: PointMm): PointMm = if (horizontal) {
+                PointMm(sharedPivot.x - (pt.x - sharedPivot.x), pt.y)
+            } else {
+                PointMm(pt.x, sharedPivot.y - (pt.y - sharedPivot.y))
+            }
+            val shiftAuto = coversAll && curDoc.startEndMode == StartEndMode.AUTO_FIRST_LAST
+            return curDoc.copy(
+                objects = curDoc.objects.map { obj ->
+                    if (obj.id in targetIds) {
+                        StitchEngine.mirrorObjectPreservingStitches(obj, horizontal, sharedPivot)
+                    } else obj
+                },
+                startAnchor = if (shiftAuto) curDoc.startAnchor?.let(::mirPt) else curDoc.startAnchor,
+                endAnchor = if (shiftAuto) curDoc.endAnchor?.let(::mirPt) else curDoc.endAnchor,
+                leadInJumpOffsetMm = if (coversAll) {
+                    curDoc.leadInJumpOffsetMm?.let {
+                        if (horizontal) PointMm(-it.x, it.y) else PointMm(it.x, -it.y)
+                    }
+                } else curDoc.leadInJumpOffsetMm
+            )
+        }
         val stitchLoad = targets.sumOf { it.cachedStitches.size }
         if (stitchLoad <= 15_000) {
             updateActiveDoc { curDoc ->
                 val sharedPivot = StitchEngine.boundsOfObjects(targets).center
                 val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
-                curDoc.copy(
-                    objects = curDoc.objects.map { obj ->
-                        if (obj.id in targetIds) {
-                            StitchEngine.mirrorObjectPreservingStitches(obj, horizontal, sharedPivot)
-                        } else obj
-                    }
-                )
+                mirrorDoc(curDoc, sharedPivot, targetIds)
             }
             if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
         } else {
             viewModelScope.launch(Dispatchers.Default) {
                 val sharedPivot = StitchEngine.boundsOfObjects(targets).center
                 val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
-                val mirrored = doc.copy(
-                    objects = doc.objects.map { obj ->
-                        if (obj.id in targetIds) {
-                            StitchEngine.mirrorObjectPreservingStitches(obj, horizontal, sharedPivot)
-                        } else obj
-                    }
-                )
+                val mirrored = mirrorDoc(doc, sharedPivot, targetIds)
                 withContext(Dispatchers.Main) {
                     updateActiveDoc { mirrored }
                     if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
@@ -905,10 +1087,13 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         if (b.width <= 0f && b.height <= 0f && selected.all { it.cachedStitches.isEmpty() }) return
         if (ids.isEmpty()) {
             updateActiveDoc(recordUndo = true) { doc ->
+                val shiftAuto = doc.startEndMode == StartEndMode.AUTO_FIRST_LAST
                 doc.copy(
                     objects = doc.objects.map { obj ->
                         if (obj.visible && !obj.locked) StitchEngine.translateObjectFast(obj, -b.centerX, -b.centerY) else obj
-                    }
+                    },
+                    startAnchor = if (shiftAuto) doc.startAnchor?.let { PointMm(it.x - b.centerX, it.y - b.centerY) } else doc.startAnchor,
+                    endAnchor = if (shiftAuto) doc.endAnchor?.let { PointMm(it.x - b.centerX, it.y - b.centerY) } else doc.endAnchor
                 )
             }
             _uiState.update {
@@ -986,27 +1171,77 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateSelectedExactSize(targetW: Float, targetH: Float, targetCx: Float, targetCy: Float) {
         if (!guardEditUnlocked()) return
-        val obj = _uiState.value.selectedObject ?: return
+        val state = _uiState.value
+        val obj = state.selectedObject ?: return
         if (obj.locked) return
+        val docSnapshot = state.activeDoc
+        val prevStitches = obj.stitchCount
         val b = StitchEngine.boundsOfObject(obj)
         val curW = b.width.coerceAtLeast(1f)
         val curH = b.height.coerceAtLeast(1f)
-        val sx = (targetW / curW).coerceIn(0.1f, 10f)
-        val sy = (targetH / curH).coerceIn(0.1f, 10f)
+        val sx = (targetW / curW).coerceIn(0.08f, 12f)
+        val sy = (targetH / curH).coerceIn(0.08f, 12f)
         val dx = targetCx - b.centerX
         val dy = targetCy - b.centerY
 
-        updateActiveDoc { doc ->
-            doc.copy(
-                objects = doc.objects.map { o ->
-                    if (o.id == obj.id) {
-                        val scaled = StitchEngine.scaleObjectWithDensity(o, sx, sy, b.center)
-                        StitchEngine.translateObjectFast(scaled, dx, dy)
-                    } else o
-                }
+        fun applyExactToDoc(curDoc: DesignDocument, transformedObj: EmbroideryObject): DesignDocument {
+            val coversAll = curDoc.objects.none { !it.locked && it.visible && it.id != obj.id }
+            fun transformAnchor(pt: PointMm?): PointMm? = when {
+                pt == null -> null
+                curDoc.startEndMode == StartEndMode.CENTER_HOOP -> PointMm(0f, 0f)
+                coversAll -> PointMm(
+                    b.centerX + (pt.x - b.centerX) * sx + dx,
+                    b.centerY + (pt.y - b.centerY) * sy + dy
+                )
+                else -> pt
+            }
+            return curDoc.copy(
+                objects = curDoc.objects.map { o -> if (o.id == obj.id) transformedObj else o },
+                startAnchor = transformAnchor(curDoc.startAnchor),
+                endAnchor = transformAnchor(curDoc.endAnchor),
+                leadInJumpOffsetMm = if (coversAll) {
+                    curDoc.leadInJumpOffsetMm?.let { PointMm(it.x * sx, it.y * sy) }
+                } else curDoc.leadInJumpOffsetMm
             )
         }
-        if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) refreshAutoInnerSelection(clearClip = true)
+
+        fun finishUiUpdate(transformedObj: EmbroideryObject) {
+            if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) {
+                refreshAutoInnerSelection(clearClip = true)
+            }
+            val newB = StitchEngine.boundsOfObject(transformedObj)
+            val afterStitches = transformedObj.stitchCount
+            val ar = _uiState.value.arabicUi
+            val wStr = LocaleNumberUtils.formatDecimal(newB.width, 1)
+            val hStr = LocaleNumberUtils.formatDecimal(newB.height, 1)
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) {
+                        "تم تعديل حجم الجزء: $wStr × $hStr مم • الغرز: $prevStitches ← $afterStitches"
+                    } else {
+                        "Object resized: $wStr × $hStr mm • Stitches: $prevStitches -> $afterStitches"
+                    }
+                )
+            }
+        }
+
+        if (obj.cachedStitches.size <= 5_000) {
+            val scaled = StitchEngine.scaleObjectWithDensity(obj, sx, sy, b.center)
+            val moved = StitchEngine.translateObjectFast(scaled, dx, dy)
+            updateActiveDoc { curDoc -> applyExactToDoc(curDoc, moved) }
+            finishUiUpdate(moved)
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                val scaled = StitchEngine.scaleObjectWithDensity(obj, sx, sy, b.center)
+                val moved = StitchEngine.translateObjectFast(scaled, dx, dy)
+                withContext(Dispatchers.Main) {
+                    if (_uiState.value.activeDoc.objects.any { it.id == obj.id }) {
+                        updateActiveDoc { curDoc -> applyExactToDoc(curDoc, moved) }
+                        finishUiUpdate(moved)
+                    }
+                }
+            }
+        }
     }
 
     // --- Sequence / Color-Object List Operations ---
@@ -1047,14 +1282,26 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val dupes = state.activeDoc.objects.filter { it.id in ids }.map { obj ->
-            StitchEngine.regenerate(
-                obj.copy(
-                    id = UUID.randomUUID().toString(),
-                    name = "${obj.name} Copy",
-                    locked = false,
-                    geometry = StitchEngine.translateGeometry(obj.geometry, 8f, 8f)
+            if (obj.geometry is ObjectGeometry.RawStitchBlock && obj.cachedStitches.isNotEmpty()) {
+                StitchEngine.translateObjectFast(
+                    obj.copy(
+                        id = UUID.randomUUID().toString(),
+                        name = "${obj.name} Copy",
+                        locked = false
+                    ),
+                    8f,
+                    8f
                 )
-            )
+            } else {
+                StitchEngine.regenerate(
+                    obj.copy(
+                        id = UUID.randomUUID().toString(),
+                        name = "${obj.name} Copy",
+                        locked = false,
+                        geometry = StitchEngine.translateGeometry(obj.geometry, 8f, 8f)
+                    )
+                )
+            }
         }
         updateActiveDoc { doc -> doc.copy(objects = doc.objects + dupes) }
         _uiState.update { it.copy(selectedObjectIds = dupes.map { d -> d.id }.toSet()) }
@@ -1091,14 +1338,26 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val pasted = clip.map { obj ->
-            StitchEngine.regenerate(
-                obj.copy(
-                    id = UUID.randomUUID().toString(),
-                    name = "${obj.name} Pasted",
-                    locked = false,
-                    geometry = StitchEngine.translateGeometry(obj.geometry, 10f, 10f)
+            if (obj.geometry is ObjectGeometry.RawStitchBlock && obj.cachedStitches.isNotEmpty()) {
+                StitchEngine.translateObjectFast(
+                    obj.copy(
+                        id = UUID.randomUUID().toString(),
+                        name = "${obj.name} Pasted",
+                        locked = false
+                    ),
+                    10f,
+                    10f
                 )
-            )
+            } else {
+                StitchEngine.regenerate(
+                    obj.copy(
+                        id = UUID.randomUUID().toString(),
+                        name = "${obj.name} Pasted",
+                        locked = false,
+                        geometry = StitchEngine.translateGeometry(obj.geometry, 10f, 10f)
+                    )
+                )
+            }
         }
         updateActiveDoc { doc -> doc.copy(objects = doc.objects + pasted) }
         _uiState.update { it.copy(selectedObjectIds = pasted.map { p -> p.id }.toSet()) }
@@ -1622,12 +1881,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     refreshAutoInnerSelection(clearClip = true)
                 }
                 val ar = _uiState.value.arabicUi
+                val wStr = LocaleNumberUtils.formatDecimal(newBounds.width, 1)
+                val hStr = LocaleNumberUtils.formatDecimal(newBounds.height, 1)
                 _uiState.update {
                     it.copy(
                         statusMessage = if (ar) {
-                            "تم تعديل الأبعاد: %.1f × %.1f مم • الغرز: %d ← %d".format(newBounds.width, newBounds.height, prevStitches, newStitches)
+                            "تم تعديل الأبعاد: $wStr × $hStr مم • الغرز: $prevStitches ← $newStitches"
                         } else {
-                            "Resized: %.1f × %.1f mm • Stitches: %d -> %d".format(newBounds.width, newBounds.height, prevStitches, newStitches)
+                            "Resized: $wStr × $hStr mm • Stitches: $prevStitches -> $newStitches"
                         }
                     )
                 }
@@ -1907,7 +2168,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         updateActiveDoc { doc -> StitchEngine.applyStartEndMode(doc, mode) }
         val ar = _uiState.value.arabicUi
         val endPt = _uiState.value.activeDoc.effectiveEndPoint
-        val coordText = if (endPt != null) "%.1f, %.1f".format(endPt.x, endPt.y) else "0.0, 0.0"
+        val coordText = if (endPt != null) {
+            "${LocaleNumberUtils.formatDecimal(endPt.x, 1)}, ${LocaleNumberUtils.formatDecimal(endPt.y, 1)}"
+        } else "0.0, 0.0"
         _uiState.update {
             it.copy(
                 statusMessage = when (mode) {
@@ -1952,7 +2215,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.Main) {
                 updateActiveDoc { reordered }
                 val firstPt = _uiState.value.activeDoc.effectiveStartPoint
-                val coordText = if (firstPt != null) "%.1f, %.1f".format(firstPt.x, firstPt.y) else "0.0, 0.0"
+                val coordText = if (firstPt != null) {
+                    "${LocaleNumberUtils.formatDecimal(firstPt.x, 1)}, ${LocaleNumberUtils.formatDecimal(firstPt.y, 1)}"
+                } else "0.0, 0.0"
                 _uiState.update {
                     it.copy(
                         selectedObjectIds = emptySet(),
@@ -2005,7 +2270,11 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 updateActiveDoc { reordered }
                 val firstObj = _uiState.value.activeDoc.objects.firstOrNull()
                 val firstPt = _uiState.value.activeDoc.effectiveStartPoint
-                val coordText = if (firstPt != null) "%.1f, %.1f".format(firstPt.x, firstPt.y) else "%.1f, %.1f".format(pointMm.x, pointMm.y)
+                val coordText = if (firstPt != null) {
+                    "${LocaleNumberUtils.formatDecimal(firstPt.x, 1)}, ${LocaleNumberUtils.formatDecimal(firstPt.y, 1)}"
+                } else {
+                    "${LocaleNumberUtils.formatDecimal(pointMm.x, 1)}, ${LocaleNumberUtils.formatDecimal(pointMm.y, 1)}"
+                }
                 _uiState.update {
                     it.copy(
                         activeTool = ToolMode.SELECT,
@@ -2096,7 +2365,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     fromHoopCenter -> {
                         val distMm = kotlin.math.hypot(activeOffset.x, activeOffset.y)
-                        val cmStr = "%.1f".format(distMm / 10f)
+                        val cmStr = LocaleNumberUtils.formatDecimal(distMm / 10f, 1)
                         if (ar) {
                             "جامب بداية من مركز الطارة ($cmStr سم / ${distMm.toInt()} مم) ثم يبدأ التطريز"
                         } else {
@@ -2104,7 +2373,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     else -> {
-                        val cmStr = "%.1f".format(distanceCm)
+                        val cmStr = LocaleNumberUtils.formatDecimal(distanceCm, 1)
                         val mmInt = (distanceCm * 10f).toInt()
                         if (ar) {
                             "تم إضافة جامب بداية $cmStr سم ($mmInt مم) قبل بدء التطريز"
@@ -2185,7 +2454,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.Main) {
                 if (res.foundAndChanged) {
                     updateActiveDoc { res.stats.doc }
-                    val ptStr = res.snappedPoint?.let { "%.1f, %.1f".format(it.x, it.y) } ?: ""
+                    val ptStr = res.snappedPoint?.let {
+                        "${LocaleNumberUtils.formatDecimal(it.x, 1)}, ${LocaleNumberUtils.formatDecimal(it.y, 1)}"
+                    } ?: ""
                     _uiState.update {
                         it.copy(
                             view = it.view.copy(showConnectors = true),
@@ -2664,16 +2935,18 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     statusMessage = if (stats.totalRemoved > 0) {
+                        val maxJ = LocaleNumberUtils.formatDecimal(maxJumpDistanceMm, 1)
                         if (ar) {
-                            "تم حذف ${stats.totalRemoved} جامب قصير (< ${"%.1f".format(maxJumpDistanceMm)} مم) • الإبقاء على ${stats.preservedLongJumps} جامب طويل و ${stats.preservedColorTrims} قص"
+                            "تم حذف ${stats.totalRemoved} جامب قصير (< $maxJ مم) • الإبقاء على ${stats.preservedLongJumps} جامب طويل و ${stats.preservedColorTrims} قص"
                         } else {
-                            "Removed ${stats.totalRemoved} short jumps (< ${"%.1f".format(maxJumpDistanceMm)} mm) • Kept ${stats.preservedLongJumps} long jumps & ${stats.preservedColorTrims} trims"
+                            "Removed ${stats.totalRemoved} short jumps (< $maxJ mm) • Kept ${stats.preservedLongJumps} long jumps & ${stats.preservedColorTrims} trims"
                         }
                     } else {
+                        val maxJ = LocaleNumberUtils.formatDecimal(maxJumpDistanceMm, 1)
                         if (ar) {
-                            "لا توجد أوامر جامب قصيرة أقل من ${"%.1f".format(maxJumpDistanceMm)} مم (تم الحفاظ على الجامب الطويل والقصات)"
+                            "لا توجد أوامر جامب قصيرة أقل من $maxJ مم (تم الحفاظ على الجامب الطويل والقصات)"
                         } else {
-                            "No short jumps under ${"%.1f".format(maxJumpDistanceMm)} mm found (long jumps & trims preserved)"
+                            "No short jumps under $maxJ mm found (long jumps & trims preserved)"
                         }
                     }
                 )
@@ -2794,9 +3067,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         statusMessage = if (ar) {
-                            "تم تطبيق تعويض شد القماش (+${"%.2f".format(pullCompMm)} مم)"
+                            "تم تطبيق تعويض شد القماش (+${LocaleNumberUtils.formatDecimal(pullCompMm, 2)} مم)"
                         } else {
-                            "Applied Pull Comp (+${"%.2f".format(pullCompMm)} mm)"
+                            "Applied Pull Comp (+${LocaleNumberUtils.formatDecimal(pullCompMm, 2)} mm)"
                         }
                     )
                 }
@@ -2840,9 +3113,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     view = it.view.copy(showHoop = true),
                     statusMessage = if (ar) {
-                        "ملاءمة داخل الطارة: ${"%.1f".format(b.width)} × ${"%.1f".format(b.height)} مم في المركز"
+                        "ملاءمة داخل الطارة: ${LocaleNumberUtils.formatDecimal(b.width, 1)} × ${LocaleNumberUtils.formatDecimal(b.height, 1)} مم في المركز"
                     } else {
-                        "Auto Fit to Hoop: ${"%.1f".format(b.width)} × ${"%.1f".format(b.height)} mm"
+                        "Auto Fit to Hoop: ${LocaleNumberUtils.formatDecimal(b.width, 1)} × ${LocaleNumberUtils.formatDecimal(b.height, 1)} mm"
                     }
                 )
             }
@@ -3788,13 +4061,13 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 if (res.customInsetMm == null) {
                     "محيط تلقائي حول الرسمة (${res.innerContoursMm.size} مسار • ${res.selectedStitchCount} غرزة)"
                 } else {
-                    "تحديد داخلي -${"%.1f".format(res.insetMm)} مم • ${res.selectedStitchCount} غرزة"
+                    "تحديد داخلي -${LocaleNumberUtils.formatDecimal(res.insetMm, 1)} مم • ${res.selectedStitchCount} غرزة"
                 }
             } else {
                 if (res.customInsetMm == null) {
                     "Auto Silhouette Contour (${res.innerContoursMm.size} paths • ${res.selectedStitchCount} st)"
                 } else {
-                    "Auto Inner -${"%.1f".format(res.insetMm)} mm • ${res.selectedStitchCount} st"
+                    "Auto Inner -${LocaleNumberUtils.formatDecimal(res.insetMm, 1)} mm • ${res.selectedStitchCount} st"
                 }
             }
         }
