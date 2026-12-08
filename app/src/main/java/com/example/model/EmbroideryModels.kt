@@ -301,11 +301,12 @@ data class DesignDocument(
 
     val effectiveStartPoint: PointMm?
         get() = when {
-            leadInJumpOffsetMm != null -> effectiveLeadInStartPoint
+            startEndMode == StartEndMode.CENTER_HOOP -> startAnchor ?: PointMm(0f, 0f)
             startEndMode == StartEndMode.AT_LAST_STITCH -> currentLastStitch ?: startAnchor
+            leadInJumpOffsetMm != null -> effectiveLeadInStartPoint
             else -> startAnchor
                 ?: objects.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() }?.let {
-                    it.entryPoint ?: it.cachedStitches.first().let { s -> PointMm(s.x, s.y) }
+                    it.entryPoint ?: currentFirstStitch
                 }
         }
 
@@ -360,12 +361,16 @@ data class DesignDocument(
             body.addAll(obj.cachedStitches)
             prevObj = obj
         }
-        val leadInJumps = buildLeadInJumpPoints()
+        val leadInJumps = if (startEndMode == StartEndMode.AUTO_FIRST_LAST) {
+            buildLeadInJumpPoints()
+        } else {
+            emptyList()
+        }
         if (leadInJumps.isNotEmpty()) {
             val out = mutableListOf<StitchPoint>()
             out.addAll(leadInJumps)
             out.addAll(body)
-            val end = if (startEndMode == StartEndMode.AT_LAST_STITCH) currentLastStitch ?: endAnchor else endAnchor
+            val end = endAnchor
             if (end != null) {
                 val lastBody = body.last()
                 if (lastBody.x != end.x || lastBody.y != end.y) {

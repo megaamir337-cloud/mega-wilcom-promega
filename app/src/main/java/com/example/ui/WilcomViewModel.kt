@@ -2620,8 +2620,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     fun buildExportBytes(format: MachineFormat): ByteArray {
         val doc = _uiState.value.activeDoc
         val stitches = doc.buildMachineStitches()
-        val startAtFirstStitchOrigin = doc.leadInJumpOffsetMm != null ||
-            (doc.lockedStartDirection != null && doc.startEndMode == StartEndMode.AUTO_FIRST_LAST)
+        val startAtFirstStitchOrigin = doc.startEndMode != StartEndMode.CENTER_HOOP
         return when (format) {
             MachineFormat.DST -> DstCodec.encodeDst(
                 designName = doc.name,
@@ -4345,13 +4344,19 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
         var reversedCount = 0
         updateActiveDoc { doc ->
-            doc.copy(
-                objects = doc.objects.map { obj ->
-                    if (obj.id in targetIds && !obj.locked) {
-                        reversedCount++
-                        StitchEngine.reverseObjectStitchDirection(obj)
-                    } else obj
-                }
+            val firstVisibleId = doc.objects.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() }?.id
+            StitchEngine.syncStartEndAnchors(
+                doc.copy(
+                    objects = doc.objects.map { obj ->
+                        if (obj.id in targetIds && !obj.locked) {
+                            reversedCount++
+                            StitchEngine.reverseObjectStitchDirection(obj)
+                        } else obj
+                    },
+                    leadInJumpOffsetMm = if (firstVisibleId != null && firstVisibleId in targetIds) {
+                        null
+                    } else doc.leadInJumpOffsetMm
+                )
             )
         }
         _uiState.update {
@@ -4382,13 +4387,19 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
         var updatedCount = 0
         updateActiveDoc { doc ->
-            doc.copy(
-                objects = doc.objects.map { obj ->
-                    if (obj.id in targetIds && !obj.locked) {
-                        updatedCount++
-                        StitchEngine.setOutlineStartFromTopOrBottom(obj, fromTop)
-                    } else obj
-                }
+            val firstVisibleId = doc.objects.firstOrNull { it.visible && it.cachedStitches.isNotEmpty() }?.id
+            StitchEngine.syncStartEndAnchors(
+                doc.copy(
+                    objects = doc.objects.map { obj ->
+                        if (obj.id in targetIds && !obj.locked) {
+                            updatedCount++
+                            StitchEngine.setOutlineStartFromTopOrBottom(obj, fromTop)
+                        } else obj
+                    },
+                    leadInJumpOffsetMm = if (firstVisibleId != null && firstVisibleId in targetIds) {
+                        null
+                    } else doc.leadInJumpOffsetMm
+                )
             )
         }
         _uiState.update {

@@ -8,8 +8,10 @@ import com.example.model.DesignDocument
 import com.example.model.EmbroideryObject
 import com.example.model.LetteringCurve
 import com.example.model.LetteringFontStyle
+import com.example.model.MachineStartDirection
 import com.example.model.ObjectGeometry
 import com.example.model.PointMm
+import com.example.model.StartEndMode
 import com.example.model.StitchKind
 import com.example.model.StitchParams
 import com.example.model.StitchPoint
@@ -312,5 +314,109 @@ class StitchCoreUnitTest {
         assertTrue(letterUp.stitchCount > lettering.stitchCount)
         assertTrue(StitchEngine.boundsOfObject(letterDown).height < StitchEngine.boundsOfObject(lettering).height * 0.65f)
         assertTrue(letterDown.stitchCount < lettering.stitchCount)
+    }
+
+    @Test
+    fun exportingCenteredTopStartDesignToDstAndDsbStartsAtTopWithoutCenterUpwardJump() {
+        val topFlower = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "top_flower",
+                name = "TopFlower",
+                toolLabel = "Open",
+                colorIndex = 0,
+                geometry = ObjectGeometry.OpenShape(
+                    listOf(PointMm(-15f, -260f), PointMm(0f, -250f), PointMm(15f, -240f))
+                ),
+                params = StitchParams(stitchType = StitchType.RUN, stitchLengthMm = 2.5f)
+            )
+        )
+        val bottomFlower = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "bottom_flower",
+                name = "BottomFlower",
+                toolLabel = "Open",
+                colorIndex = 1,
+                geometry = ObjectGeometry.OpenShape(
+                    listOf(PointMm(-15f, 240f), PointMm(0f, 250f), PointMm(15f, 260f))
+                ),
+                params = StitchParams(stitchType = StitchType.RUN, stitchLengthMm = 2.5f)
+            )
+        )
+        val doc = DesignDocument(
+            id = "top_to_bottom_export",
+            name = "TopStart.dst",
+            objects = listOf(topFlower, bottomFlower),
+            palette = ThreadCatalog.defaultPalette,
+            startEndMode = StartEndMode.AUTO_FIRST_LAST,
+            leadInJumpOffsetMm = null,
+            lockedStartDirection = null
+        )
+
+        val stitches = doc.buildMachineStitches()
+        val startAtFirstOrigin = doc.startEndMode != StartEndMode.CENTER_HOOP
+        assertTrue(startAtFirstOrigin)
+
+        val dstBytes = DstCodec.encodeDst(doc.name, stitches, doc.colorStops, startAtFirstPoint = startAtFirstOrigin)
+        val decodedDst = DstCodec.decodeDstPartsWithOrigins(dstBytes)
+        assertEquals(0f, decodedDst.firstNormalStitch!!.x, 0.2f)
+        assertEquals(0f, decodedDst.firstNormalStitch!!.y, 0.2f)
+        assertTrue("DST export must not emit a fake upward jump from (0,0) center", !decodedDst.hadInitialJump)
+        assertTrue("First stitch must sit above last stitch (top->bottom)", decodedDst.firstNormalStitch!!.y < decodedDst.lastNormalStitch!!.y)
+
+        val dsbBytes = DstCodec.encodeDsb(doc.name, stitches, doc.colorStops, startAtFirstPoint = startAtFirstOrigin)
+        val decodedDsb = DstCodec.decodeDsbPartsWithOrigins(dsbBytes)
+        assertEquals(0f, decodedDsb.firstNormalStitch!!.x, 0.2f)
+        assertEquals(0f, decodedDsb.firstNormalStitch!!.y, 0.2f)
+        assertTrue("DSB export must not emit a fake upward jump from (0,0) center", !decodedDsb.hadInitialJump)
+        assertTrue("First stitch must sit above last stitch (top->bottom)", decodedDsb.firstNormalStitch!!.y < decodedDsb.lastNormalStitch!!.y)
+    }
+
+    @Test
+    fun reorderingStartOrSwitchingModeClearsStaleLeadInJumpOffset() {
+        val topObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "t1",
+                name = "Top",
+                toolLabel = "Open",
+                colorIndex = 0,
+                geometry = ObjectGeometry.OpenShape(listOf(PointMm(0f, -80f), PointMm(20f, -70f))),
+                params = StitchParams(stitchType = StitchType.RUN)
+            )
+        )
+        val bottomObj = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "b1",
+                name = "Bottom",
+                toolLabel = "Open",
+                colorIndex = 0,
+                geometry = ObjectGeometry.OpenShape(listOf(PointMm(0f, 70f), PointMm(20f, 80f))),
+                params = StitchParams(stitchType = StitchType.RUN)
+            )
+        )
+        val withOldLeadIn = DesignDocument(
+            id = "stale_lead",
+            name = "Stale.dst",
+            objects = listOf(bottomObj, topObj),
+            palette = ThreadCatalog.defaultPalette,
+            leadInJumpOffsetMm = PointMm(40f, 90f)
+        )
+
+        val reorderedTop = StitchEngine.reorderMachinePath(
+            doc = withOldLeadIn,
+            direction = MachineStartDirection.TOP_TO_BOTTOM,
+            keepColorGrouping = true
+        )
+        assertEquals(null, reorderedTop.leadInJumpOffsetMm)
+        assertTrue(reorderedTop.effectiveStartPoint!!.y < 0f)
+
+        val centerMode = StitchEngine.applyStartEndMode(withOldLeadIn, StartEndMode.CENTER_HOOP)
+        assertEquals(null, centerMode.leadInJumpOffsetMm)
+        assertEquals(0f, centerMode.effectiveStartPoint!!.x, 0.01f)
+        assertEquals(0f, centerMode.effectiveStartPoint!!.y, 0.01f)
+
+        val atLastMode = StitchEngine.applyStartEndMode(withOldLeadIn, StartEndMode.AT_LAST_STITCH)
+        assertEquals(null, atLastMode.leadInJumpOffsetMm)
+        assertEquals(atLastMode.currentLastStitch!!.x, atLastMode.effectiveStartPoint!!.x, 0.01f)
+        assertEquals(atLastMode.currentLastStitch!!.y, atLastMode.effectiveStartPoint!!.y, 0.01f)
     }
 }

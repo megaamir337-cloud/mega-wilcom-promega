@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,7 +118,7 @@ fun WilcomStudioScreen(
     var pendingMergePlacement by remember { mutableStateOf(StitchEngine.MergePlacement.SIDE_BY_SIDE_HORIZONTAL) }
     var pendingMergeKeepColors by remember { mutableStateOf(true) }
     var pendingBackdropBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var pendingExportKind by remember { mutableStateOf("dst") }
+    var pendingExportKind by rememberSaveable { mutableStateOf("dst") }
 
     LaunchedEffect(state.view.darkStudioChrome) {
         onDarkChromeChanged(state.view.darkStudioChrome)

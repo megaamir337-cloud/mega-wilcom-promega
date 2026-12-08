@@ -1493,13 +1493,17 @@ object StitchEngine {
     ): com.example.model.DesignDocument {
         return when (mode) {
             com.example.model.StartEndMode.AT_LAST_STITCH ->
-                applyStartEndAtLastStitch(doc).copy(lockedStartDirection = null)
+                applyStartEndAtLastStitch(doc).copy(
+                    lockedStartDirection = null,
+                    leadInJumpOffsetMm = null
+                )
             com.example.model.StartEndMode.CENTER_HOOP -> {
                 val center = PointMm(0f, 0f)
                 doc.copy(
                     startEndMode = mode,
                     startAnchor = center,
                     endAnchor = center,
+                    leadInJumpOffsetMm = null,
                     lockedStartDirection = null,
                     isDirty = true
                 )
@@ -2870,6 +2874,7 @@ object StitchEngine {
                 startEndMode = com.example.model.StartEndMode.AUTO_FIRST_LAST,
                 startAnchor = null,
                 endAnchor = null,
+                leadInJumpOffsetMm = null,
                 lockedStartDirection = null,
                 isDirty = true
             )
@@ -3059,6 +3064,7 @@ object StitchEngine {
             startEndMode = com.example.model.StartEndMode.AUTO_FIRST_LAST,
             startAnchor = null,
             endAnchor = null,
+            leadInJumpOffsetMm = null,
             lockedStartDirection = if (customStartPoint == null) direction else null,
             isDirty = true
         )
@@ -4484,6 +4490,7 @@ object StitchEngine {
         return syncStartEndAnchors(
             doc.copy(
                 objects = updatedObjects,
+                leadInJumpOffsetMm = if (applyAll) null else doc.leadInJumpOffsetMm,
                 isDirty = true
             )
         )
@@ -5806,7 +5813,14 @@ object StitchEngine {
         val list = doc.objects.toMutableList()
         val moved = list.removeAt(curIdx).copy(trimBeforeEntry = false)
         list.add(clampedTarget, moved)
-        return syncStartEndAnchors(doc.copy(objects = list, isDirty = true))
+        val affectsStart = curIdx == 0 || clampedTarget == 0
+        return syncStartEndAnchors(
+            doc.copy(
+                objects = list,
+                leadInJumpOffsetMm = if (affectsStart) null else doc.leadInJumpOffsetMm,
+                isDirty = true
+            )
+        )
     }
 
     /**
