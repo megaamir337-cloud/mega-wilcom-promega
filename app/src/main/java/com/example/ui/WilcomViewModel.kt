@@ -501,13 +501,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 StitchEngine.regenerate(
                     EmbroideryObject(
                         id = UUID.randomUUID().toString(),
-                        name = if (state.arabicUi) "تعبئة معقدة $objCount" else "Complex Fill $objCount",
-                        toolLabel = if (state.arabicUi) "تعبئة معقدة" else "Complex Fill",
+                        name = if (state.arabicUi) "موس شنيط $objCount" else "Moss Fill $objCount",
+                        toolLabel = if (state.arabicUi) "موس شنيط" else "Moss Fill",
                         colorIndex = colorIdx,
                         geometry = ObjectGeometry.ClosedShape(state.draftPoints),
                         params = StitchParams(
-                            stitchType = StitchType.TATAMI,
-                            stitchSpacingMm = fabric.defaultSpacingMm,
+                            stitchType = StitchType.CHENILLE_MOSS,
+                            stitchSpacingMm = fabric.defaultSpacingMm.coerceAtLeast(0.95f),
+                            stitchLengthMm = 2.4f,
                             pullCompMm = fabric.pullCompMm,
                             underlay1 = fabric.underlay1,
                             underlay2 = fabric.underlay2
@@ -520,29 +521,27 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 StitchEngine.regenerate(
                     EmbroideryObject(
                         id = UUID.randomUUID().toString(),
-                        name = if (state.arabicUi) "عمود A $objCount" else "Input A $objCount",
-                        toolLabel = if (state.arabicUi) "عمود A" else "Input A",
+                        name = if (state.arabicUi) "عمود شنيط $objCount" else "Moss Column $objCount",
+                        toolLabel = if (state.arabicUi) "عمود شنيط" else "Moss Column",
                         colorIndex = colorIdx,
                         geometry = ObjectGeometry.ColumnPairs(
                             railA = state.draftColumnPairs.map { it.first },
                             railB = state.draftColumnPairs.map { it.second }
                         ),
                         params = StitchParams(
-                            stitchType = StitchType.SATIN,
-                            stitchSpacingMm = 0.36f,
+                            stitchType = StitchType.CHENILLE_MOSS,
+                            stitchSpacingMm = fabric.defaultSpacingMm.coerceAtLeast(0.95f),
+                            stitchLengthMm = 2.4f,
                             pullCompMm = fabric.pullCompMm,
-                            underlay1 = UnderlayType.CENTER_RUN
+                            underlay1 = UnderlayType.EDGE_RUN
                         )
                     )
                 )
             }
             ToolMode.RUN_LINE, ToolMode.TRIPLE_RUN_LINE, ToolMode.SATIN_BORDER -> {
                 if (state.draftPoints.size < 2) return
-                val sType = when (state.activeTool) {
-                    ToolMode.RUN_LINE -> StitchType.RUN
-                    ToolMode.TRIPLE_RUN_LINE -> StitchType.TRIPLE_RUN
-                    else -> StitchType.SATIN
-                }
+                val isMossBorder = state.activeTool == ToolMode.SATIN_BORDER
+                val sType = if (isMossBorder) StitchType.CHENILLE_MOSS else StitchType.CHENILLE_CHAIN
                 StitchEngine.regenerate(
                     EmbroideryObject(
                         id = UUID.randomUUID().toString(),
@@ -552,10 +551,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                         geometry = ObjectGeometry.OpenShape(state.draftPoints),
                         params = StitchParams(
                             stitchType = sType,
-                            stitchSpacingMm = 0.38f,
-                            stitchLengthMm = 2.5f,
-                            borderWidthMm = 2.6f,
-                            underlay1 = if (sType == StitchType.SATIN) UnderlayType.CENTER_RUN else UnderlayType.NONE
+                            stitchSpacingMm = 1.0f,
+                            stitchLengthMm = if (state.activeTool == ToolMode.TRIPLE_RUN_LINE) 1.8f else 2.4f,
+                            borderWidthMm = when (state.activeTool) {
+                                ToolMode.SATIN_BORDER -> 3.0f
+                                ToolMode.TRIPLE_RUN_LINE -> 2.3f
+                                else -> 2.0f
+                            },
+                            underlay1 = if (isMossBorder) UnderlayType.EDGE_RUN else UnderlayType.NONE
                         )
                     )
                 )
@@ -606,8 +609,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 colorIndex = state.activeColorIndex,
                 geometry = ObjectGeometry.ClosedShape(points),
                 params = StitchParams(
-                    stitchType = if (max(w, h) < 18f) StitchType.SATIN else StitchType.TATAMI,
-                    stitchSpacingMm = fabric.defaultSpacingMm,
+                    stitchType = StitchType.CHENILLE_MOSS,
+                    stitchSpacingMm = fabric.defaultSpacingMm.coerceAtLeast(0.95f),
+                    stitchLengthMm = 2.4f,
                     pullCompMm = fabric.pullCompMm,
                     underlay1 = fabric.underlay1
                 )
@@ -646,9 +650,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     arcRadiusMm = arcRadiusMm
                 ),
                 params = StitchParams(
-                    stitchType = stitchType,
-                    stitchSpacingMm = 0.36f,
-                    stitchLengthMm = 2.5f
+                    stitchType = if (stitchType.isChenille) stitchType else StitchType.CHENILLE_CHAIN,
+                    stitchSpacingMm = 1.05f,
+                    stitchLengthMm = 2.4f
                 )
             )
         )
@@ -681,10 +685,11 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 colorIndex = 3,
                 geometry = ObjectGeometry.OpenShape(framePts + framePts.first()),
                 params = StitchParams(
-                    stitchType = StitchType.SATIN,
-                    stitchSpacingMm = 0.36f,
-                    borderWidthMm = 2.8f,
-                    underlay1 = UnderlayType.CENTER_RUN
+                    stitchType = StitchType.CHENILLE_CHAIN,
+                    stitchSpacingMm = 1.05f,
+                    stitchLengthMm = 2.2f,
+                    borderWidthMm = 2.1f,
+                    underlay1 = UnderlayType.NONE
                 )
             )
         )
@@ -705,8 +710,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     arcRadiusMm = 60f
                 ),
                 params = StitchParams(
-                    stitchType = StitchType.SATIN,
-                    stitchSpacingMm = 0.35f,
+                    stitchType = StitchType.CHENILLE_MOSS,
+                    stitchSpacingMm = 1.05f,
+                    stitchLengthMm = 2.4f,
                     pullCompMm = fabric.pullCompMm
                 )
             )
@@ -1813,7 +1819,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         minStitchMm: Float,
         stripUnderlay: Boolean,
         wholeDesign: Boolean,
-        targetColorIndex: Int? = null
+        targetColorIndex: Int? = null,
+        chenilleMode: Boolean = true,
+        targetChenilleType: StitchType? = null
     ) {
         if (!guardEditUnlocked()) return
         val stateSnapshot = _uiState.value
@@ -1831,7 +1839,14 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             val beforeStitches = doc.totalStitches
             val updatedObjs = doc.objects.map { obj ->
                 if (obj.id in targetIds && !obj.locked) {
-                    StitchEngine.thinObjectDensity(obj, reductionPercent, minStitchMm, stripUnderlay)
+                    StitchEngine.thinObjectDensity(
+                        obj = obj,
+                        reductionPercent = reductionPercent,
+                        minStitchMm = minStitchMm,
+                        stripUnderlayIfAggressive = stripUnderlay,
+                        chenilleMode = chenilleMode,
+                        targetChenilleType = targetChenilleType
+                    )
                 } else obj
             }
             withContext(Dispatchers.Main) {
@@ -1845,10 +1860,10 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         statusMessage = if (ar) {
-                            val prefix = if (colorName != null) "خف اللون ($colorName): " else "خف الكثافة: "
-                            "${prefix}من $beforeStitches إلى $afterStitches غرزة (وفر $savedCount)"
+                            val prefix = if (colorName != null) "خف الشنيط ($colorName): " else "خف الشنيط: "
+                            "${prefix}من $beforeStitches إلى $afterStitches غرزة شنيط (وفر $savedCount)"
                         } else {
-                            val prefix = if (colorName != null) "Thinned $colorName: " else "Density reduced: "
+                            val prefix = if (colorName != null) "Chenille Thinned $colorName: " else "Chenille Thinned: "
                             "${prefix}$beforeStitches -> $afterStitches st (saved $savedCount)"
                         }
                     )
@@ -2673,7 +2688,7 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                     toolLabel = "Imported $formatTag",
                     colorIndex = ThreadCatalog.importColorIndex(part.colorBlockIndex),
                     geometry = ObjectGeometry.RawStitchBlock(part.stitches),
-                    params = StitchParams(stitchType = StitchType.RUN),
+                    params = StitchParams(stitchType = StitchType.CHENILLE_MOSS),
                     trimBeforeEntry = trimEntry
                 )
             )
@@ -2829,9 +2844,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                             it.copy(
                                 showBackdrop = false,
                                 statusMessage = if (it.arabicUi) {
-                                    "تم تحويل الصورة إلى ${generated.size} منطقة تطريز"
+                                    "تم تحويل الصورة إلى ${generated.size} منطقة موس شنيط"
                                 } else {
-                                    "Auto-Digitized ${generated.size} Tatami regions"
+                                    "Auto-Digitized ${generated.size} Chenille Moss regions"
                                 }
                             )
                         }
@@ -3313,9 +3328,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     statusMessage = if (ar) {
-                        if (isSatinBorder) "تم إنشاء برواز تطريز ساتان حول التصميم" else "تم إنشاء برواز شنيط سلسلة (Offset Outline)"
+                        if (isSatinBorder) "تم إنشاء برواز شنيط موس حول التصميم" else "تم إنشاء برواز شنيط سلسلة (Offset Outline)"
                     } else {
-                        if (isSatinBorder) "Created Satin Border around selection/design" else "Created Chain Offset Outline"
+                        if (isSatinBorder) "Created Chenille Moss Border around selection/design" else "Created Chain Offset Outline"
                     }
                 )
             }
@@ -3654,8 +3669,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 colorIndex = state.activeColorIndex,
                 geometry = ObjectGeometry.ClosedShape(openPoly),
                 params = StitchParams(
-                    stitchType = StitchType.TATAMI,
-                    stitchSpacingMm = fabric.defaultSpacingMm,
+                    stitchType = StitchType.CHENILLE_MOSS,
+                    stitchSpacingMm = fabric.defaultSpacingMm.coerceAtLeast(0.95f),
+                    stitchLengthMm = 2.4f,
                     pullCompMm = fabric.pullCompMm,
                     underlay1 = fabric.underlay1,
                     underlay2 = fabric.underlay2,
@@ -3672,9 +3688,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 activeInnerSelection = null,
                 activeOuterClipBoundsMm = null,
                 statusMessage = if (ar) {
-                    "تم تحويل الكونتور اليدوي إلى تعبئة تاتامي (${newObj.stitchCount} غرزة)"
+                    "تم تحويل الكونتور اليدوي إلى تعبئة موس شنيط (${newObj.stitchCount} غرزة)"
                 } else {
-                    "Converted manual contour to Tatami fill (${newObj.stitchCount} st)"
+                    "Converted manual contour to Chenille Moss fill (${newObj.stitchCount} st)"
                 }
             )
         }
@@ -4075,15 +4091,16 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             val openClosed = topRotated + topRotated.first()
             val params = if (asSatinBorder) {
                 StitchParams(
-                    stitchType = StitchType.SATIN,
-                    borderWidthMm = 2.4f,
-                    stitchSpacingMm = 0.42f,
+                    stitchType = StitchType.CHENILLE_MOSS,
+                    borderWidthMm = 2.8f,
+                    stitchSpacingMm = 1.0f,
                     tieInOut = false
                 )
             } else {
                 StitchParams(
-                    stitchType = StitchType.TRIPLE_RUN,
-                    stitchLengthMm = 3.0f,
+                    stitchType = StitchType.CHENILLE_CHAIN,
+                    stitchLengthMm = 2.4f,
+                    borderWidthMm = 1.9f,
                     tieInOut = false
                 )
             }
@@ -4091,11 +4108,11 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 EmbroideryObject(
                     id = UUID.randomUUID().toString(),
                     name = if (ar) {
-                        if (asSatinBorder) "برواز ساتان كونتور ${idx + 1}" else "برواز كونتور ${idx + 1}"
+                        if (asSatinBorder) "برواز موس كونتور ${idx + 1}" else "برواز سلسلة كونتور ${idx + 1}"
                     } else {
-                        if (asSatinBorder) "Satin Contour ${idx + 1}" else "Contour Outline ${idx + 1}"
+                        if (asSatinBorder) "Moss Contour ${idx + 1}" else "Chain Contour ${idx + 1}"
                     },
-                    toolLabel = if (asSatinBorder) "Contour Satin" else "Contour Outline",
+                    toolLabel = if (asSatinBorder) "Moss Contour" else "Chain Contour",
                     colorIndex = colorIdx,
                     geometry = ObjectGeometry.OpenShape(openClosed),
                     params = params,

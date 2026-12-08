@@ -79,7 +79,7 @@ object LetteringEngine {
             LetteringFontStyle.SERIF -> (h * 0.14f).coerceIn(1.1f, 4.0f)
             LetteringFontStyle.SCRIPT -> (h * 0.12f).coerceIn(1.0f, 3.6f)
         }
-        val spacing = params.stitchSpacingMm.coerceIn(0.28f, 1.5f)
+        val spacing = params.stitchSpacingMm.coerceIn(0.28f, 3.6f)
         val isRunOnly = params.stitchType == StitchType.RUN || params.stitchType == StitchType.TRIPLE_RUN
 
         val allStitches = mutableListOf<StitchPoint>()
@@ -136,10 +136,29 @@ object LetteringEngine {
                     allStitches.add(StitchPoint(worldPts.first().x, worldPts.first().y, StitchKind.JUMP, colorIndex))
                 }
 
-                if (isRunOnly) {
-                    allStitches += StitchEngine.subdividePolyline(worldPts, params.stitchLengthMm, colorIndex)
-                } else {
-                    allStitches += satinStroke(worldPts, strokeWidth, spacing, colorIndex)
+                when {
+                    params.stitchType == StitchType.CHENILLE_CHAIN -> {
+                        allStitches += StitchEngine.generateChenilleChain(
+                            points = worldPts,
+                            stepMm = params.stitchLengthMm.coerceIn(1.5f, 6.5f),
+                            loopWidthMm = (strokeWidth * 0.34f).coerceIn(0.48f, 1.35f),
+                            colorIndex = colorIndex
+                        )
+                    }
+                    params.stitchType == StitchType.CHENILLE_MOSS -> {
+                        allStitches += StitchEngine.generateChenilleMossOpen(
+                            points = worldPts,
+                            widthMm = strokeWidth.coerceIn(2.0f, 8.0f),
+                            spacingMm = params.stitchSpacingMm.coerceIn(0.85f, 3.6f),
+                            colorIndex = colorIndex
+                        )
+                    }
+                    isRunOnly -> {
+                        allStitches += StitchEngine.subdividePolyline(worldPts, params.stitchLengthMm, colorIndex)
+                    }
+                    else -> {
+                        allStitches += satinStroke(worldPts, strokeWidth, spacing.coerceAtMost(1.5f), colorIndex)
+                    }
                 }
             }
         }

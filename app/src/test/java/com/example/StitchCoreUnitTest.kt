@@ -419,4 +419,119 @@ class StitchCoreUnitTest {
         assertEquals(atLastMode.currentLastStitch!!.x, atLastMode.effectiveStartPoint!!.x, 0.01f)
         assertEquals(atLastMode.currentLastStitch!!.y, atLastMode.effectiveStartPoint!!.y, 0.01f)
     }
+
+    @Test
+    fun thinDensityProducesChenilleStitchesAndReducesCountsOnRawAndParametricObjects() {
+        val rawPts = mutableListOf<StitchPoint>()
+        for (i in 0 until 80) {
+            rawPts.add(StitchPoint(x = -30f + i * 0.7f, y = -20f + (i % 5) * 1.2f, kind = StitchKind.NORMAL, colorIndex = 0))
+        }
+        rawPts.add(StitchPoint(x = -25f, y = 25f, kind = StitchKind.JUMP, colorIndex = 0))
+        for (i in 0 until 60) {
+            rawPts.add(StitchPoint(x = -25f + i * 0.8f, y = 25f + (i % 4) * 1.2f, kind = StitchKind.NORMAL, colorIndex = 0))
+        }
+        val rawObj = EmbroideryObject(
+            id = "raw_two_islands",
+            name = "Raw",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(rawPts.filter { it.kind == StitchKind.NORMAL }.map { PointMm(it.x, it.y) }),
+            params = StitchParams(stitchType = StitchType.RUN),
+            entryPoint = PointMm(rawPts.first().x, rawPts.first().y),
+            exitPoint = PointMm(rawPts.last().x, rawPts.last().y),
+            cachedStitches = rawPts
+        )
+
+        val thinnedMoss = StitchEngine.thinObjectDensity(
+            obj = rawObj,
+            reductionPercent = 30f,
+            minStitchMm = 0.6f,
+            stripUnderlayIfAggressive = true,
+            chenilleMode = true,
+            targetChenilleType = StitchType.CHENILLE_MOSS
+        )
+        assertEquals(StitchType.CHENILLE_MOSS, thinnedMoss.params.stitchType)
+        assertTrue("Expected reduced moss stitches (${thinnedMoss.stitchCount} vs ${rawObj.stitchCount})", thinnedMoss.stitchCount < rawObj.stitchCount)
+        assertTrue("Expected preserved JUMP island separator", thinnedMoss.cachedStitches.any { it.kind == StitchKind.JUMP })
+        assertTrue("Expected top-to-bottom order preserved", thinnedMoss.cachedStitches.first().y < thinnedMoss.cachedStitches.last().y)
+
+        val thinnedChain = StitchEngine.thinObjectDensity(
+            obj = rawObj,
+            reductionPercent = 35f,
+            minStitchMm = 0.6f,
+            stripUnderlayIfAggressive = true,
+            chenilleMode = true,
+            targetChenilleType = StitchType.CHENILLE_CHAIN
+        )
+        assertEquals(StitchType.CHENILLE_CHAIN, thinnedChain.params.stitchType)
+        assertTrue("Expected reduced chain stitches (${thinnedChain.stitchCount} vs ${rawObj.stitchCount})", thinnedChain.stitchCount < rawObj.stitchCount)
+        assertTrue("Expected preserved JUMP island separator", thinnedChain.cachedStitches.any { it.kind == StitchKind.JUMP })
+
+        val tatamiPoly = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "poly_tatami_thin",
+                name = "Poly",
+                toolLabel = "Fill",
+                colorIndex = 0,
+                geometry = ObjectGeometry.ClosedShape(
+                    listOf(PointMm(-18f, -14f), PointMm(18f, -14f), PointMm(18f, 14f), PointMm(-18f, 14f))
+                ),
+                params = StitchParams(stitchType = StitchType.TATAMI, stitchSpacingMm = 0.45f)
+            )
+        )
+        val polyThinnedToChenille = StitchEngine.thinObjectDensity(
+            obj = tatamiPoly,
+            reductionPercent = 30f,
+            minStitchMm = 0.55f,
+            stripUnderlayIfAggressive = true,
+            chenilleMode = true
+        )
+        assertTrue("Parametric fill thinned must convert to Chenille", polyThinnedToChenille.params.stitchType.isChenille)
+        assertTrue(
+            "Parametric fill thinned count must drop (${polyThinnedToChenille.stitchCount} vs ${tatamiPoly.stitchCount})",
+            polyThinnedToChenille.stitchCount < tatamiPoly.stitchCount
+        )
+    }
+
+    @Test
+    fun sampleDesignsLetteringAndDefaultParamsUseChenilleOnly() {
+        assertTrue(StitchParams().stitchType.isChenille)
+        assertEquals(listOf(StitchType.CHENILLE_MOSS, StitchType.CHENILLE_CHAIN), StitchType.chenilleEntries)
+
+        val crest = SampleDesigns.createWilcomCrestDesign()
+        assertTrue(crest.objects.isNotEmpty())
+        assertTrue("All crest objects must use Chenille stitch types", crest.objects.all { it.params.stitchType.isChenille })
+
+        val floral = SampleDesigns.createFloralMotifTemplate()
+        assertTrue(floral.objects.isNotEmpty())
+        assertTrue("All floral objects must use Chenille stitch types", floral.objects.all { it.params.stitchType.isChenille })
+
+        val letteringChain = StitchEngine.regenerate(
+            EmbroideryObject(
+                id = "let_chain",
+                name = "LetChain",
+                toolLabel = "Lettering",
+                colorIndex = 0,
+                geometry = ObjectGeometry.LetteringShape(
+                    text = "AB",
+                    center = PointMm(0f, 0f),
+                    heightMm = 14f,
+                    spacingMm = 2.0f,
+                    fontStyle = LetteringFontStyle.BLOCK,
+                    curve = LetteringCurve.STRAIGHT,
+                    arcRadiusMm = 40f
+                ),
+                params = StitchParams(stitchType = StitchType.CHENILLE_CHAIN, stitchLengthMm = 2.2f)
+            )
+        )
+        assertTrue("Chenille chain lettering should generate stitches", letteringChain.stitchCount > 20)
+
+        val letteringMoss = StitchEngine.regenerate(
+            letteringChain.copy(
+                id = "let_moss",
+                params = StitchParams(stitchType = StitchType.CHENILLE_MOSS, stitchSpacingMm = 1.05f)
+            )
+        )
+        assertTrue("Chenille moss lettering should generate dense moss stitches", letteringMoss.stitchCount > letteringChain.stitchCount)
+    }
 }

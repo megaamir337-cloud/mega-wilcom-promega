@@ -175,7 +175,7 @@ fun WilcomMenuBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = if (ar) "ويلكم e4" else "WILCOM e4",
+            text = if (ar) "ويلكم شنيط" else "WILCOM CHENILLE",
             style = MaterialTheme.typography.titleSmall.copy(
                 color = StudioAmber,
                 fontWeight = FontWeight.Bold,
@@ -275,12 +275,8 @@ fun WilcomMenuBar(
         }
 
         MenuButton(label = if (ar) "الغرز" else "Stitch", tag = "menu_stitch") { closeAndRun ->
-            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى تاتامي" else "Convert to Tatami") }, onClick = { closeAndRun { onConvertStitchType(StitchType.TATAMI) } })
-            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى ساتان" else "Convert to Satin") }, onClick = { closeAndRun { onConvertStitchType(StitchType.SATIN) } })
-            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى رن" else "Convert to Run") }, onClick = { closeAndRun { onConvertStitchType(StitchType.RUN) } })
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى موس (شنيط)" else "Convert to Chenille Moss") }, onClick = { closeAndRun { onConvertStitchType(StitchType.CHENILLE_MOSS) } })
             DropdownMenuItem(text = { Text(if (ar) "تحويل إلى سلسلة (شنيط)" else "Convert to Chenille Chain") }, onClick = { closeAndRun { onConvertStitchType(StitchType.CHENILLE_CHAIN) } })
-            DropdownMenuItem(text = { Text(if (ar) "تحويل إلى أبليكية" else "Convert to Appliqué") }, onClick = { closeAndRun { onConvertStitchType(StitchType.APPLIQUE) } })
             HorizontalDivider()
             DropdownMenuItem(
                 text = { Text(if (ar) "أدوات ويلكم الاحترافية (جودة وتجهيز الماكينة)..." else "Wilcom Pro Tools (Quality & Machine Prep)...") },
@@ -288,7 +284,7 @@ fun WilcomMenuBar(
             )
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text(if (ar) "خف كثافة لون أو كل الألوان..." else "Thin Color / All Colors Density...") },
+                text = { Text(if (ar) "خف الغرز بغرز شنيط (لون أو الكل)..." else "Thin to Chenille (Color / All)...") },
                 onClick = { closeAndRun(onShowThinDensityDialog) }
             )
             DropdownMenuItem(
@@ -692,7 +688,7 @@ fun StandardAndViewToolbar(
             onClick = onShowMergeDialog
         )
         ToolbarChipBtn(
-            label = if (ar) "خف الغرز" else "Thin",
+            label = if (ar) "خف شنيط" else "Chenille Thin",
             active = false,
             tag = "toolbar_thin_density",
             onClick = onShowThinDensityDialog

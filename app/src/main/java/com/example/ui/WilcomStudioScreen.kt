@@ -733,8 +733,16 @@ fun WilcomStudioScreen(
             selectedStitchesCount = selStitches,
             arabicUi = state.arabicUi,
             preselectedColorIndex = thinPreselectedColorIndex,
-            onConfirm = { pct, minMm, strip, whole, targetColor ->
-                viewModel.thinDensity(pct, minMm, strip, whole, targetColor)
+            onConfirm = { pct, minMm, strip, whole, targetColor, targetChenille ->
+                viewModel.thinDensity(
+                    reductionPercent = pct,
+                    minStitchMm = minMm,
+                    stripUnderlay = strip,
+                    wholeDesign = whole,
+                    targetColorIndex = targetColor,
+                    chenilleMode = true,
+                    targetChenilleType = targetChenille
+                )
             },
             onDismiss = {
                 thinPreselectedColorIndex = null

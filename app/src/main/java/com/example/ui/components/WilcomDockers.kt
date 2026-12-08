@@ -586,11 +586,11 @@ private fun StitchPropertiesTab(
 ) {
     val p = obj.params
     Text(
-        text = if (ar) "نوع الغرزة" else "Stitch Type",
+        text = if (ar) "نوع غرزة الشنيط" else "Chenille Stitch Type",
         style = MaterialTheme.typography.titleSmall
     )
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        StitchType.entries.forEach { st ->
+        StitchType.chenilleEntries.forEach { st ->
             val active = p.stitchType == st
             Surface(
                 modifier = Modifier
@@ -610,10 +610,10 @@ private fun StitchPropertiesTab(
 
     val unitMm = if (ar) "مم" else "mm"
     LabeledSlider(
-        title = if (ar) "الكثافة (المسافة مم)" else "Stitch Spacing (Density)",
+        title = if (ar) "كثافة الشنيط (المسافة مم)" else "Chenille Spacing (Density)",
         valueFormatter = { "${LocaleNumberUtils.formatDecimal(it, 2)} $unitMm" },
-        value = p.stitchSpacingMm,
-        range = 0.28f..2.00f,
+        value = p.stitchSpacingMm.coerceIn(0.80f, 3.60f),
+        range = 0.80f..3.60f,
         onValueChange = { v -> onUpdateParams { it.copy(stitchSpacingMm = v) } }
     )
 
@@ -621,14 +621,14 @@ private fun StitchPropertiesTab(
         onClick = onOpenThinDensityDialog,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Text(if (ar) "خف كثافة الغرز %..." else "Reduce Stitch Density %...")
+        Text(if (ar) "خف الغرز بغرز شنيط %..." else "Thin to Chenille %...")
     }
 
     LabeledSlider(
-        title = if (ar) "طول الغرزة" else "Stitch Length",
+        title = if (ar) "طول غرزة السلسلة / الشنيط" else "Chenille Stitch Length",
         valueFormatter = { "${LocaleNumberUtils.formatDecimal(it, 1)} $unitMm" },
-        value = p.stitchLengthMm,
-        range = 1.5f..8.5f,
+        value = p.stitchLengthMm.coerceIn(1.5f, 6.5f),
+        range = 1.5f..6.5f,
         onValueChange = { v -> onUpdateParams { it.copy(stitchLengthMm = v) } }
     )
 
@@ -652,28 +652,6 @@ private fun StitchPropertiesTab(
         }
     }
 
-    if (p.stitchType == StitchType.TATAMI) {
-        Text(text = if (ar) "نمط التاتامي" else "Tatami Partition Pattern", style = MaterialTheme.typography.titleSmall)
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TatamiPattern.entries.forEach { pat ->
-                val active = p.tatamiPattern == pat
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { onUpdateParams { it.copy(tatamiPattern = pat) } },
-                    color = if (active) StudioCobalt else MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Text(
-                        text = if (ar) pat.labelAr else pat.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                    )
-                }
-            }
-        }
-    }
-
     LabeledSlider(
         title = if (ar) "تعويض الشد (Pull Comp)" else "Pull Compensation",
         valueFormatter = { "%.2f $unitMm".format(it) },
@@ -681,20 +659,6 @@ private fun StitchPropertiesTab(
         range = 0f..0.80f,
         onValueChange = { v -> onUpdateParams { it.copy(pullCompMm = v) } }
     )
-
-    if (p.stitchType == StitchType.SATIN) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = if (ar) "تقسيم تلقائي Auto Split" else "Satin Auto Split",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f)
-            )
-            Switch(
-                checked = p.satinAutoSplit,
-                onCheckedChange = { checked -> onUpdateParams { it.copy(satinAutoSplit = checked) } }
-            )
-        }
-    }
 
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text(

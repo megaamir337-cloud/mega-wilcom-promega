@@ -91,7 +91,7 @@ fun LetteringDialog(
     var fontStyle by remember { mutableStateOf(LetteringFontStyle.BLOCK) }
     var curve by remember { mutableStateOf(LetteringCurve.STRAIGHT) }
     var arcRadius by remember { mutableFloatStateOf(65f) }
-    var stitchType by remember { mutableStateOf(StitchType.SATIN) }
+    var stitchType by remember { mutableStateOf(StitchType.CHENILLE_CHAIN) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -134,8 +134,8 @@ fun LetteringDialog(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ChoiceChip(if (arabicUi) "ساتان" else "Satin", stitchType == StitchType.SATIN) { stitchType = StitchType.SATIN }
-                    ChoiceChip(if (arabicUi) "رن" else "Run", stitchType == StitchType.RUN) { stitchType = StitchType.RUN }
+                    ChoiceChip(if (arabicUi) "سلسلة (شنيط)" else "Chain", stitchType == StitchType.CHENILLE_CHAIN) { stitchType = StitchType.CHENILLE_CHAIN }
+                    ChoiceChip(if (arabicUi) "موس (شنيط)" else "Moss", stitchType == StitchType.CHENILLE_MOSS) { stitchType = StitchType.CHENILLE_MOSS }
                 }
             }
         },
@@ -483,9 +483,9 @@ fun BackdropActionDialog(
         text = {
             Text(
                 text = if (arabicUi) {
-                    "تم اختيار صورة (${bitmap.width}×${bitmap.height}). هل تريد وضعها كخلفية للشف والرسم فوقها، أم تحويلها تلقائياً إلى غرز تاتامي؟"
+                    "تم اختيار صورة (${bitmap.width}×${bitmap.height}). هل تريد وضعها كخلفية للشف والرسم فوقها، أم تحويلها تلقائياً إلى غرز موس شنيط؟"
                 } else {
-                    "Image loaded (${bitmap.width}×${bitmap.height}). Place it as a tracing backdrop behind the grid, or run Auto-Digitize to convert color regions into Tatami stitches?"
+                    "Image loaded (${bitmap.width}×${bitmap.height}). Place it as a tracing backdrop behind the grid, or run Auto-Digitize to convert color regions into Chenille Moss stitches?"
                 },
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -515,7 +515,7 @@ fun ThinDensityDialog(
     selectedStitchesCount: Int,
     arabicUi: Boolean,
     preselectedColorIndex: Int? = null,
-    onConfirm: (reductionPercent: Float, minStitchMm: Float, stripUnderlay: Boolean, wholeDesign: Boolean, targetColorIndex: Int?) -> Unit,
+    onConfirm: (reductionPercent: Float, minStitchMm: Float, stripUnderlay: Boolean, wholeDesign: Boolean, targetColorIndex: Int?, targetChenilleType: StitchType?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val activeColors = remember(doc.objects, doc.palette) {
@@ -527,6 +527,7 @@ fun ThinDensityDialog(
     var reductionPercent by remember { mutableFloatStateOf(20f) }
     var minStitchMm by remember { mutableFloatStateOf(0.55f) }
     var stripUnderlay by remember { mutableStateOf(true) }
+    var targetChenilleType by remember { mutableStateOf<StitchType?>(null) }
     // 0 = All Colors, 1 = Specific Color, 2 = Selected Object Only
     var scopeMode by remember {
         mutableIntStateOf(
@@ -550,23 +551,44 @@ fun ThinDensityDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (arabicUi) "خف كثافة الغرز (لون أو كل الألوان)" else "Reduce Stitch Density") },
+        title = { Text(if (arabicUi) "خف الغرز بغرز شنيط (لون أو كل الألوان)" else "Thin Density as Chenille") },
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = if (arabicUi) {
-                        "تخفيف الغرز المتقاربة للون واحد محدد أو لكل ألوان التصميم معاً لتخفيف شد القماش."
+                        "يخفف الغرز المتقاربة ويبني النتيجة بغرز شنيط (موس أو سلسلة) للون محدد أو لكل الألوان معاً."
                     } else {
-                        "Thin dense stitches for one specific color or across all colors together."
+                        "Reduces dense stitches and rebuilds output as Chenille stitches (Moss / Chain) per color or design-wide."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Text(
+                    text = if (arabicUi) "نوع غرزة الشنيط بعد الخف:" else "Target Chenille Stitch:",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ChoiceChip(
+                        if (arabicUi) "شنيط تلقائي (موس+سلسلة)" else "Auto Chenille",
+                        targetChenilleType == null
+                    ) { targetChenilleType = null }
+                    ChoiceChip(
+                        if (arabicUi) "موس (شنيط)" else "Chenille Moss",
+                        targetChenilleType == StitchType.CHENILLE_MOSS
+                    ) { targetChenilleType = StitchType.CHENILLE_MOSS }
+                    ChoiceChip(
+                        if (arabicUi) "سلسلة (شنيط)" else "Chenille Chain",
+                        targetChenilleType == StitchType.CHENILLE_CHAIN
+                    ) { targetChenilleType = StitchType.CHENILLE_CHAIN }
+                }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -644,7 +666,7 @@ fun ThinDensityDialog(
                 }
 
                 InfoLine(
-                    if (arabicUi) "الغرز المتوقعة" else "Est. Stitches",
+                    if (arabicUi) "غرز الشنيط المتوقعة" else "Est. Chenille Stitches",
                     "$targetStitches -> ~$estAfter"
                 )
             }
@@ -657,12 +679,13 @@ fun ThinDensityDialog(
                         minStitchMm,
                         stripUnderlay,
                         scopeMode == 0,
-                        if (scopeMode == 1) chosenColorIndex else null
+                        if (scopeMode == 1) chosenColorIndex else null,
+                        targetChenilleType
                     )
                     onDismiss()
                 }
             ) {
-                Text(if (arabicUi) "تطبيق الخف" else "Apply Reduction")
+                Text(if (arabicUi) "تطبيق خف الشنيط" else "Apply Chenille Thin")
             }
         },
         dismissButton = {
@@ -2504,15 +2527,15 @@ fun WilcomProToolsDialog(
                         onClick = { onSatinBorder(wholeDesign, borderOffsetMm, satinBorderWidthMm); onDismiss() },
                         modifier = Modifier.weight(1f).testTag("pro_satin_border")
                     ) {
-                        Text(if (arabicUi) "برواز تطريز ساتان (Satin Border)" else "Satin Border", fontSize = 11.sp)
+                        Text(if (arabicUi) "برواز شنيط موس (Moss Border)" else "Chenille Moss Border", fontSize = 11.sp)
                     }
                 }
 
                 HorizontalDivider()
 
-                // 4. Quick Design Stitch Type Converter (موس / سلسلة / موس + سلسلة / تاتامي / ساتان / رن)
+                // 4. Quick Design Chenille Stitch Converter (موس / سلسلة / موس + سلسلة)
                 Text(
-                    text = if (arabicUi) "٤. تحويل سريع لنوع غرزة التصميم:" else "4. Quick Stitch Type Converter:",
+                    text = if (arabicUi) "٤. تحويل سريع لغرز الشنيط:" else "4. Quick Chenille Stitch Converter:",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -2528,14 +2551,14 @@ fun WilcomProToolsDialog(
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
                         modifier = Modifier.weight(1f).testTag("quick_stitch_moss")
                     ) {
-                        Text(if (arabicUi) "موس" else "Moss", fontSize = 12.sp)
+                        Text(if (arabicUi) "موس شنيط" else "Moss", fontSize = 12.sp)
                     }
                     Button(
                         onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.CHENILLE_CHAIN, false); onDismiss() },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D9488)),
                         modifier = Modifier.weight(1f).testTag("quick_stitch_chain")
                     ) {
-                        Text(if (arabicUi) "سلسلة" else "Chain", fontSize = 12.sp)
+                        Text(if (arabicUi) "سلسلة شنيط" else "Chain", fontSize = 12.sp)
                     }
                     Button(
                         onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.MOSS_AND_CHAIN, addChainBorderOnMoss); onDismiss() },
@@ -2543,26 +2566,6 @@ fun WilcomProToolsDialog(
                         modifier = Modifier.weight(1.3f).testTag("quick_stitch_moss_chain")
                     ) {
                         Text(if (arabicUi) "موس + سلسلة" else "Moss + Chain", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilledTonalButton(
-                        onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.TATAMI, false); onDismiss() },
-                        modifier = Modifier.weight(1f).testTag("quick_stitch_tatami")
-                    ) {
-                        Text(if (arabicUi) "تاتامي" else "Tatami", fontSize = 11.sp)
-                    }
-                    FilledTonalButton(
-                        onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.SATIN, false); onDismiss() },
-                        modifier = Modifier.weight(1f).testTag("quick_stitch_satin")
-                    ) {
-                        Text(if (arabicUi) "ساتان" else "Satin", fontSize = 11.sp)
-                    }
-                    FilledTonalButton(
-                        onClick = { onQuickConvertStitch(wholeDesign, QuickStitchPreset.RUN, false); onDismiss() },
-                        modifier = Modifier.weight(1f).testTag("quick_stitch_run")
-                    ) {
-                        Text(if (arabicUi) "رن مفرد" else "Run", fontSize = 11.sp)
                     }
                 }
             }

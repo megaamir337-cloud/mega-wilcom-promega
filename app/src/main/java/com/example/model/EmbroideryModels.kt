@@ -29,7 +29,14 @@ enum class StitchType(val label: String, val labelAr: String) {
     MOTIF_RUN("Motif Run", "موتيف"),
     APPLIQUE("Appliqué", "أبليكية"),
     CHENILLE_MOSS("Chenille Moss", "موس (شنيط)"),
-    CHENILLE_CHAIN("Chenille Chain", "سلسلة (شنيط)")
+    CHENILLE_CHAIN("Chenille Chain", "سلسلة (شنيط)");
+
+    val isChenille: Boolean
+        get() = this == CHENILLE_MOSS || this == CHENILLE_CHAIN
+
+    companion object {
+        val chenilleEntries: List<StitchType> = listOf(CHENILLE_MOSS, CHENILLE_CHAIN)
+    }
 }
 
 enum class QuickStitchPreset(val label: String, val labelAr: String) {
@@ -78,11 +85,11 @@ enum class ToolMode(val label: String, val labelAr: String, val shortcut: String
     EXTRACT_OUTLINE("Extract Outline", "نزع التحديد", "N"),
     SELECT_PART("Select Part", "تحديد جزء", "K"),
     RESHAPE("Reshape", "تشكيل النقاط", "H"),
-    COMPLEX_FILL("Complex Fill", "تعبئة معقدة", "F"),
-    INPUT_A("Input A", "عمود A", "A"),
-    RUN_LINE("Run", "خط رن", "R"),
-    TRIPLE_RUN_LINE("Triple Run", "رن ثلاثي", "T"),
-    SATIN_BORDER("Satin Line", "حد ساتان", "S"),
+    COMPLEX_FILL("Moss Fill", "موس شنيط", "F"),
+    INPUT_A("Moss Column", "عمود شنيط", "A"),
+    RUN_LINE("Chain Line", "سلسلة شنيط", "R"),
+    TRIPLE_RUN_LINE("Dense Chain", "سلسلة كثيفة", "T"),
+    SATIN_BORDER("Moss Border", "برواز موس", "S"),
     RECTANGLE("Rectangle", "مستطيل", "U"),
     ELLIPSE("Ellipse", "بيضاوي", "E"),
     STAR("Star", "نجمة", "★"),
@@ -187,9 +194,9 @@ sealed class ObjectGeometry {
 }
 
 data class StitchParams(
-    val stitchType: StitchType = StitchType.TATAMI,
-    val stitchSpacingMm: Float = 0.40f,
-    val stitchLengthMm: Float = 4.0f,
+    val stitchType: StitchType = StitchType.CHENILLE_MOSS,
+    val stitchSpacingMm: Float = 1.10f,
+    val stitchLengthMm: Float = 2.4f,
     val stitchAngleDeg: Float = 45f,
     val pullCompMm: Float = 0.20f,
     val tatamiPattern: TatamiPattern = TatamiPattern.STANDARD,

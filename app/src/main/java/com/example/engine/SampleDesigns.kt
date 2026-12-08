@@ -28,17 +28,16 @@ object SampleDesigns {
         val shieldFill = StitchEngine.regenerate(
             EmbroideryObject(
                 id = UUID.randomUUID().toString(),
-                name = "قاعدة الدرع",
-                toolLabel = "تعبئة معقدة",
+                name = "قاعدة الدرع (موس شنيط)",
+                toolLabel = "موس شنيط",
                 colorIndex = 4,
                 geometry = ObjectGeometry.ClosedShape(shield),
                 params = StitchParams(
-                    stitchType = StitchType.TATAMI,
-                    stitchSpacingMm = 0.45f,
-                    stitchLengthMm = 4.2f,
+                    stitchType = StitchType.CHENILLE_MOSS,
+                    stitchSpacingMm = 1.05f,
+                    stitchLengthMm = 2.4f,
                     stitchAngleDeg = 45f,
                     pullCompMm = 0.20f,
-                    tatamiPattern = TatamiPattern.BRICK,
                     underlay1 = UnderlayType.EDGE_RUN
                 )
             )
@@ -47,15 +46,16 @@ object SampleDesigns {
         val shieldBorder = StitchEngine.regenerate(
             EmbroideryObject(
                 id = UUID.randomUUID().toString(),
-                name = "إطار ساتان ذهبي",
-                toolLabel = "حد ساتان",
+                name = "إطار سلسلة شنيط ذهبي",
+                toolLabel = "سلسلة شنيط",
                 colorIndex = 3,
                 geometry = ObjectGeometry.OpenShape(shield + shield.first()),
                 params = StitchParams(
-                    stitchType = StitchType.SATIN,
-                    stitchSpacingMm = 0.36f,
-                    borderWidthMm = 3.2f,
-                    underlay1 = UnderlayType.CENTER_RUN
+                    stitchType = StitchType.CHENILLE_CHAIN,
+                    stitchSpacingMm = 1.0f,
+                    stitchLengthMm = 2.2f,
+                    borderWidthMm = 2.2f,
+                    underlay1 = UnderlayType.NONE
                 )
             )
         )
@@ -63,19 +63,18 @@ object SampleDesigns {
         val centerStar = StitchEngine.regenerate(
             EmbroideryObject(
                 id = UUID.randomUUID().toString(),
-                name = "نجمة الشعار",
-                toolLabel = "نجمة",
+                name = "نجمة الشعار (موس شنيط)",
+                toolLabel = "نجمة شنيط",
                 colorIndex = 1,
                 geometry = ObjectGeometry.ClosedShape(
                     StitchEngine.createStar(PointMm(0f, -6f), outerR = 20f, innerR = 8.5f, points = 5)
                 ),
                 params = StitchParams(
-                    stitchType = StitchType.SATIN,
-                    stitchSpacingMm = 0.36f,
+                    stitchType = StitchType.CHENILLE_MOSS,
+                    stitchSpacingMm = 0.95f,
+                    stitchLengthMm = 2.2f,
                     stitchAngleDeg = 90f,
-                    satinAutoSplit = true,
-                    satinMaxWidthMm = 7.5f,
-                    underlay1 = UnderlayType.ZIGZAG
+                    underlay1 = UnderlayType.EDGE_RUN
                 )
             )
         )
@@ -83,17 +82,18 @@ object SampleDesigns {
         val innerCrown = StitchEngine.regenerate(
             EmbroideryObject(
                 id = UUID.randomUUID().toString(),
-                name = "القلب القرمزي",
-                toolLabel = "بيضاوي",
+                name = "القلب القرمزي (موس شنيط)",
+                toolLabel = "موس شنيط",
                 colorIndex = 2,
                 geometry = ObjectGeometry.ClosedShape(
                     StitchEngine.createEllipse(PointMm(0f, -6f), 6.5f, 6.5f, 24)
                 ),
                 params = StitchParams(
-                    stitchType = StitchType.SATIN,
-                    stitchSpacingMm = 0.35f,
+                    stitchType = StitchType.CHENILLE_MOSS,
+                    stitchSpacingMm = 0.90f,
+                    stitchLengthMm = 2.1f,
                     stitchAngleDeg = 0f,
-                    underlay1 = UnderlayType.CENTER_RUN
+                    underlay1 = UnderlayType.NONE
                 )
             )
         )
@@ -101,21 +101,23 @@ object SampleDesigns {
         val bannerText = StitchEngine.regenerate(
             EmbroideryObject(
                 id = UUID.randomUUID().toString(),
-                name = "كتابة WILCOM",
-                toolLabel = "كتابة",
+                name = "كتابة سلسلة شنيط",
+                toolLabel = "كتابة شنيط",
                 colorIndex = 3,
                 geometry = ObjectGeometry.LetteringShape(
                     text = "WILCOM",
                     center = PointMm(0f, -54f),
                     heightMm = 11f,
-                    spacingMm = 2.0f,
+                    spacingMm = 2.2f,
                     fontStyle = LetteringFontStyle.BOLD_BLOCK,
                     curve = LetteringCurve.ARC_UP,
                     arcRadiusMm = 68f
                 ),
                 params = StitchParams(
-                    stitchType = StitchType.SATIN,
-                    stitchSpacingMm = 0.36f
+                    stitchType = StitchType.CHENILLE_CHAIN,
+                    stitchSpacingMm = 1.0f,
+                    stitchLengthMm = 2.2f,
+                    borderWidthMm = 2.1f
                 )
             )
         )
@@ -153,15 +155,14 @@ object SampleDesigns {
             objects += StitchEngine.regenerate(
                 EmbroideryObject(
                     id = UUID.randomUUID().toString(),
-                    name = "بتلة ${idx + 1}",
-                    toolLabel = "بيضاوي",
+                    name = "بتلة شنيط ${idx + 1}",
+                    toolLabel = "موس شنيط",
                     colorIndex = 9,
                     geometry = ObjectGeometry.ClosedShape(StitchEngine.createEllipse(pos, rx, ry, 24)),
                     params = StitchParams(
-                        stitchType = StitchType.TATAMI,
-                        stitchSpacingMm = 0.42f,
+                        stitchType = StitchType.CHENILLE_MOSS,
+                        stitchSpacingMm = 1.05f,
                         stitchAngleDeg = angle,
-                        tatamiPattern = TatamiPattern.WAVE,
                         underlay1 = UnderlayType.EDGE_RUN
                     )
                 )
@@ -170,35 +171,35 @@ object SampleDesigns {
         objects += StitchEngine.regenerate(
             EmbroideryObject(
                 id = UUID.randomUUID().toString(),
-                name = "ورقة شجر يسرى",
-                toolLabel = "تعبئة معقدة",
+                name = "ورقة شجر يسرى (موس)",
+                toolLabel = "موس شنيط",
                 colorIndex = 5,
                 geometry = ObjectGeometry.ClosedShape(
                     listOf(PointMm(-10f, 26f), PointMm(-34f, 36f), PointMm(-24f, 48f), PointMm(-8f, 38f))
                 ),
-                params = StitchParams(stitchType = StitchType.SATIN, stitchAngleDeg = 45f, stitchSpacingMm = 0.38f)
+                params = StitchParams(stitchType = StitchType.CHENILLE_MOSS, stitchAngleDeg = 45f, stitchSpacingMm = 1.00f)
             )
         )
         objects += StitchEngine.regenerate(
             EmbroideryObject(
                 id = UUID.randomUUID().toString(),
-                name = "ورقة شجر يمنى",
-                toolLabel = "تعبئة معقدة",
+                name = "ورقة شجر يمنى (موس)",
+                toolLabel = "موس شنيط",
                 colorIndex = 5,
                 geometry = ObjectGeometry.ClosedShape(
                     listOf(PointMm(10f, 26f), PointMm(34f, 36f), PointMm(24f, 48f), PointMm(8f, 38f))
                 ),
-                params = StitchParams(stitchType = StitchType.SATIN, stitchAngleDeg = 135f, stitchSpacingMm = 0.38f)
+                params = StitchParams(stitchType = StitchType.CHENILLE_MOSS, stitchAngleDeg = 135f, stitchSpacingMm = 1.00f)
             )
         )
         objects += StitchEngine.regenerate(
             EmbroideryObject(
                 id = UUID.randomUUID().toString(),
-                name = "قلب الزهرة",
-                toolLabel = "بيضاوي",
+                name = "قلب الزهرة (سلسلة شنيط)",
+                toolLabel = "سلسلة شنيط",
                 colorIndex = 3,
                 geometry = ObjectGeometry.ClosedShape(StitchEngine.createEllipse(PointMm(0f, 0f), 9f, 9f, 24)),
-                params = StitchParams(stitchType = StitchType.SATIN, stitchSpacingMm = 0.35f, stitchAngleDeg = 0f)
+                params = StitchParams(stitchType = StitchType.CHENILLE_CHAIN, stitchLengthMm = 2.1f, borderWidthMm = 2.0f)
             )
         )
         return DesignDocument(

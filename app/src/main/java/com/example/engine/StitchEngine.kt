@@ -104,14 +104,14 @@ object StitchEngine {
             )
             StitchType.CHENILLE_CHAIN -> generateChenilleChain(
                 points = points,
-                stepMm = params.stitchLengthMm.coerceIn(1.5f, 4.5f),
+                stepMm = params.stitchLengthMm.coerceIn(1.5f, 6.5f),
                 loopWidthMm = (params.borderWidthMm * 0.28f).coerceIn(0.45f, 1.4f),
                 colorIndex = colorIndex
             )
             StitchType.CHENILLE_MOSS -> generateChenilleMossOpen(
                 points = points,
                 widthMm = params.borderWidthMm.coerceIn(2.0f, 10f),
-                spacingMm = params.stitchSpacingMm.coerceIn(0.6f, 2.5f),
+                spacingMm = params.stitchSpacingMm.coerceIn(0.85f, 3.6f),
                 colorIndex = colorIndex
             )
         }
@@ -178,13 +178,13 @@ object StitchEngine {
             }
             StitchType.CHENILLE_CHAIN -> generateChenilleChain(
                 points = closedLoop,
-                stepMm = params.stitchLengthMm.coerceIn(1.5f, 4.5f),
+                stepMm = params.stitchLengthMm.coerceIn(1.5f, 6.5f),
                 loopWidthMm = (params.borderWidthMm * 0.28f).coerceIn(0.45f, 1.4f),
                 colorIndex = colorIndex
             )
             StitchType.CHENILLE_MOSS -> generateChenilleMossFill(
                 polygon = points,
-                spacingMm = params.stitchSpacingMm.coerceIn(0.75f, 2.5f),
+                spacingMm = params.stitchSpacingMm.coerceIn(0.85f, 3.6f),
                 pullCompMm = params.pullCompMm,
                 includeUnderlay = params.underlay1 != UnderlayType.NONE,
                 colorIndex = colorIndex
@@ -414,7 +414,7 @@ object StitchEngine {
             }
             return generateChenilleChain(
                 points = centerLine,
-                stepMm = params.stitchLengthMm.coerceIn(1.5f, 4.0f),
+                stepMm = params.stitchLengthMm.coerceIn(1.5f, 6.5f),
                 loopWidthMm = 0.7f,
                 colorIndex = colorIndex
             )
@@ -577,7 +577,7 @@ object StitchEngine {
     /**
      * Braided Chenille Chain stitch (سلسلة شنيط): creates dense overlapping chain-loop links along a path.
      */
-    private fun generateChenilleChain(
+    fun generateChenilleChain(
         points: List<PointMm>,
         stepMm: Float,
         loopWidthMm: Float,
@@ -586,10 +586,10 @@ object StitchEngine {
         if (points.size < 2) {
             return points.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, colorIndex) }
         }
-        val pitch = stepMm.coerceIn(1.5f, 4.5f)
+        val pitch = stepMm.coerceIn(1.5f, 6.5f)
         val totalLen = polylineLength(points)
         val basePts = if (totalLen >= pitch * 1.2f) {
-            val segments = max(3, (totalLen / pitch).roundToInt().coerceAtMost(4000))
+            val segments = max(2, (totalLen / pitch).roundToInt().coerceAtMost(4000))
             resamplePolyline(points, segments)
         } else {
             points
@@ -636,34 +636,41 @@ object StitchEngine {
     ): List<StitchPoint> {
         if (polygon.size < 3) return emptyList()
         val out = mutableListOf<StitchPoint>()
-        val ringStep = spacingMm.coerceIn(0.85f, 2.4f)
+        val ringStep = spacingMm.coerceIn(0.85f, 3.6f)
         val b = boundsOfPoints(polygon)
         val maxHalf = max(b.width, b.height) * 0.5f
 
         if (includeUnderlay) {
             val inset = insetPolygon(polygon, 0.7f)
             if (inset.size >= 3) {
-                out += subdividePolyline(inset + inset.first(), 2.4f, colorIndex)
+                out += subdividePolyline(inset + inset.first(), (ringStep * 2.2f).coerceIn(2.2f, 4.5f), colorIndex)
             }
         }
 
-        // Tufted moss spiral meander scanlines with loop curls
+        // Tufted moss spiral meander scanlines with loop curls scaled smoothly with spacing
         val angleDeg = 35f
+        val maxScanStep = (ringStep * 2.0f).coerceIn(1.9f, 4.4f)
         val baseScan = generatePolygonScanlineFill(
             polygon = polygon,
             angleDeg = angleDeg,
             spacingMm = ringStep,
-            maxStitchLenMm = 2.1f,
+            maxStitchLenMm = maxScanStep,
             pullCompMm = pullCompMm,
             isSatin = false,
             pattern = TatamiPattern.WAVE,
             colorIndex = colorIndex
         )
-        val tuftR = (ringStep * 0.45f).coerceIn(0.45f, 1.05f)
+        val tuftR = (ringStep * 0.44f).coerceIn(0.45f, 1.15f)
+        val tuftStride = when {
+            ringStep >= 1.90f -> 4
+            ringStep >= 1.38f -> 3
+            else -> 2
+        }
+        val singleLoopOnly = ringStep >= 2.35f
         for (i in baseScan.indices) {
             val pt = baseScan[i]
             out.add(pt)
-            if (pt.kind == StitchKind.NORMAL && i % 2 == 0 && i + 1 < baseScan.size) {
+            if (pt.kind == StitchKind.NORMAL && i % tuftStride == 0 && i + 1 < baseScan.size) {
                 val phase = (i * 1.15f)
                 out.add(
                     StitchPoint(
@@ -673,16 +680,23 @@ object StitchEngine {
                         colorIndex
                     )
                 )
-                out.add(pt)
+                if (!singleLoopOnly) {
+                    out.add(pt)
+                }
             }
         }
-        // Concentric moss contour pass for rich perimeter loft
+        // Concentric moss contour pass for perimeter loft (fewer rings when density is thinned)
+        val maxRings = when {
+            ringStep < 1.25f -> 2
+            ringStep < 1.65f -> 1
+            else -> 0
+        }
         var insetDist = ringStep * 0.6f
         var ringCount = 0
-        while (insetDist < min(maxHalf * 0.45f, 4.0f) && ringCount < 2) {
+        while (insetDist < min(maxHalf * 0.45f, 4.0f) && ringCount < maxRings) {
             val ringPoly = insetPolygon(polygon, insetDist)
             if (ringPoly.size >= 3) {
-                out += generateChenilleChain(ringPoly + ringPoly.first(), 2.2f, 0.55f, colorIndex)
+                out += generateChenilleChain(ringPoly + ringPoly.first(), (ringStep * 2.0f).coerceIn(2.2f, 4.8f), 0.55f, colorIndex)
             }
             insetDist += ringStep
             ringCount++
@@ -690,14 +704,14 @@ object StitchEngine {
         return out
     }
 
-    private fun generateChenilleMossOpen(
+    fun generateChenilleMossOpen(
         points: List<PointMm>,
         widthMm: Float,
         spacingMm: Float,
         colorIndex: Int
     ): List<StitchPoint> {
         if (points.size < 2) return emptyList()
-        val base = subdividePolyline(points, spacingMm.coerceIn(0.9f, 2.5f), colorIndex)
+        val base = subdividePolyline(points, spacingMm.coerceIn(0.85f, 3.6f), colorIndex)
         val r = (widthMm * 0.35f).coerceIn(0.6f, 2.6f)
         val out = mutableListOf<StitchPoint>()
         for ((idx, pt) in base.withIndex()) {
@@ -1263,59 +1277,280 @@ object StitchEngine {
 
     /**
      * Reduces stitch density by [reductionPercent] (e.g. 10..60%) and filters micro-stitches shorter than [minStitchMm].
-     * Works on both parametric vector objects and raw imported DST stitch blocks.
+     * When [chenilleMode] is true (default), converts and thins stitches into authentic Chenille stitches
+     * (`CHENILLE_MOSS` / `CHENILLE_CHAIN` or explicit [targetChenilleType]) while preserving islands and start/end order.
      */
     fun thinObjectDensity(
         obj: EmbroideryObject,
         reductionPercent: Float,
         minStitchMm: Float = 0.55f,
-        stripUnderlayIfAggressive: Boolean = true
+        stripUnderlayIfAggressive: Boolean = true,
+        chenilleMode: Boolean = true,
+        targetChenilleType: StitchType? = null
     ): EmbroideryObject {
         val pct = reductionPercent.coerceIn(5f, 70f)
-        if (obj.geometry is ObjectGeometry.RawStitchBlock) {
-            val raw = obj.geometry.stitches
-            if (raw.size <= 3) return obj
-            val kept = mutableListOf<PointMm>()
-            kept.add(raw.first())
-            // Keep vertices separated by at least effectiveMinMm and decimate dense passes
-            val effectiveMinMm = max(minStitchMm, 0.35f + (pct / 100f) * 1.45f)
-            val skipStride = if (pct >= 45f) 3 else if (pct >= 25f) 2 else 1
-            var sinceKept = 0
-            for (i in 1 until raw.size - 1) {
-                val prev = kept.last()
-                val cur = raw[i]
-                val dist = hypot(cur.x - prev.x, cur.y - prev.y)
-                sinceKept++
-                if (dist >= effectiveMinMm && (skipStride == 1 || sinceKept >= skipStride || dist >= 3.0f)) {
-                    kept.add(cur)
-                    sinceKept = 0
-                }
+        val resolvedType: StitchType = if (chenilleMode) {
+            targetChenilleType ?: when {
+                obj.params.stitchType == StitchType.CHENILLE_CHAIN ||
+                    obj.params.stitchType == StitchType.RUN ||
+                    obj.params.stitchType == StitchType.TRIPLE_RUN ||
+                    obj.params.stitchType == StitchType.MOTIF_RUN -> StitchType.CHENILLE_CHAIN
+                obj.geometry is ObjectGeometry.OpenShape &&
+                    obj.params.stitchType != StitchType.CHENILLE_MOSS -> StitchType.CHENILLE_CHAIN
+                else -> StitchType.CHENILLE_MOSS
             }
-            kept.add(raw.last())
-            val newGeom = ObjectGeometry.RawStitchBlock(kept)
-            return regenerate(obj.copy(geometry = newGeom))
+        } else {
+            obj.params.stitchType
         }
 
+        if (obj.geometry is ObjectGeometry.RawStitchBlock) {
+            val srcStitches = obj.cachedStitches.ifEmpty {
+                obj.geometry.stitches.map { StitchPoint(it.x, it.y, StitchKind.NORMAL, obj.colorIndex) }
+            }
+            val origNormalCount = srcStitches.count { it.kind == StitchKind.NORMAL }
+            if (origNormalCount <= 3) {
+                return if (chenilleMode && obj.params.stitchType != resolvedType) {
+                    obj.copy(params = obj.params.copy(stitchType = resolvedType))
+                } else obj
+            }
+
+            if (!chenilleMode) {
+                val raw = obj.geometry.stitches
+                val kept = mutableListOf<PointMm>()
+                kept.add(raw.first())
+                val effectiveMinMm = max(minStitchMm, 0.35f + (pct / 100f) * 1.45f)
+                val skipStride = if (pct >= 45f) 3 else if (pct >= 25f) 2 else 1
+                var sinceKept = 0
+                for (i in 1 until raw.size - 1) {
+                    val prev = kept.last()
+                    val cur = raw[i]
+                    val dist = hypot(cur.x - prev.x, cur.y - prev.y)
+                    sinceKept++
+                    if (dist >= effectiveMinMm && (skipStride == 1 || sinceKept >= skipStride || dist >= 3.0f)) {
+                        kept.add(cur)
+                        sinceKept = 0
+                    }
+                }
+                kept.add(raw.last())
+                return regenerate(obj.copy(geometry = ObjectGeometry.RawStitchBlock(kept)))
+            }
+
+            // Partition into contiguous islands on explicit JUMP/TRIM or >5mm spatial breaks
+            data class RawIsland(val pts: List<PointMm>, val sepKind: StitchKind?)
+            val islands = mutableListOf<RawIsland>()
+            var curPts = mutableListOf<PointMm>()
+            var pendingSep: StitchKind? = null
+            var prevNormalPt: PointMm? = null
+            for (s in srcStitches) {
+                when (s.kind) {
+                    StitchKind.JUMP, StitchKind.TRIM -> {
+                        if (curPts.isNotEmpty()) {
+                            islands.add(RawIsland(curPts, pendingSep))
+                            curPts = mutableListOf()
+                            prevNormalPt = null
+                        }
+                        if (s.kind == StitchKind.TRIM || pendingSep == null) {
+                            pendingSep = s.kind
+                        }
+                    }
+                    StitchKind.END, StitchKind.COLOR_CHANGE -> Unit
+                    StitchKind.NORMAL -> {
+                        val pt = PointMm(s.x, s.y)
+                        val prev = prevNormalPt
+                        if (prev != null && hypot(pt.x - prev.x, pt.y - prev.y) >= 5.5f && curPts.size >= 2) {
+                            islands.add(RawIsland(curPts, pendingSep))
+                            curPts = mutableListOf()
+                            pendingSep = StitchKind.JUMP
+                        }
+                        curPts.add(pt)
+                        prevNormalPt = pt
+                    }
+                }
+            }
+            if (curPts.isNotEmpty()) {
+                islands.add(RawIsland(curPts, pendingSep))
+            }
+            if (islands.isEmpty()) return obj
+
+            val targetTotal = (origNormalCount * (1f - pct / 100f)).roundToInt()
+                .coerceAtLeast(min(origNormalCount, 3))
+                .let { desired -> if (origNormalCount >= 6) min(desired, origNormalCount - 1) else desired }
+            val totalIslandNormals = islands.sumOf { it.pts.size }.coerceAtLeast(1)
+
+            val rebuiltStitches = ArrayList<StitchPoint>(targetTotal + islands.size)
+            val rebuiltNormals = ArrayList<PointMm>(targetTotal)
+
+            for ((idx, island) in islands.withIndex()) {
+                val pts = island.pts
+                if (pts.isEmpty()) continue
+                if (idx > 0 && rebuiltStitches.isNotEmpty()) {
+                    val sep = island.sepKind ?: StitchKind.JUMP
+                    rebuiltStitches.add(StitchPoint(pts.first().x, pts.first().y, sep, obj.colorIndex))
+                }
+
+                val proportionalBudget = ((pts.size.toFloat() / totalIslandNormals) * targetTotal).roundToInt()
+                val islandBudget = proportionalBudget.coerceIn(min(pts.size, 2), max(2, pts.size - (if (pts.size >= 6) 1 else 0)))
+
+                val islandStitches: List<StitchPoint> = when {
+                    pts.size == 1 -> listOf(StitchPoint(pts[0].x, pts[0].y, StitchKind.NORMAL, obj.colorIndex))
+                    islandBudget < 6 -> {
+                        val takeCount = min(pts.size, islandBudget).coerceAtLeast(2)
+                        val out = ArrayList<StitchPoint>(takeCount)
+                        for (k in 0 until takeCount) {
+                            val srcIdx = if (takeCount == 1) 0 else ((k.toFloat() / (takeCount - 1)) * (pts.size - 1)).roundToInt()
+                            val p = pts[srcIdx]
+                            out.add(StitchPoint(p.x, p.y, StitchKind.NORMAL, obj.colorIndex))
+                        }
+                        out
+                    }
+                    resolvedType == StitchType.CHENILLE_CHAIN -> {
+                        val effectiveMin = max(minStitchMm, 0.40f + (pct / 100f) * 1.25f)
+                        val simplified = mutableListOf(pts.first())
+                        for (i in 1 until pts.lastIndex) {
+                            val p = pts[i]
+                            if (hypot(p.x - simplified.last().x, p.y - simplified.last().y) >= effectiveMin) {
+                                simplified.add(p)
+                            }
+                        }
+                        simplified.add(pts.last())
+                        val maxSegsByBudget = ((islandBudget - 1) / 5).coerceAtLeast(1)
+                        val len = polylineLength(simplified)
+                        val desiredPitch = max(1.7f, 2.0f + (pct / 100f) * 3.0f).coerceIn(1.7f, 6.5f)
+                        val segsByPitch = max(1, (len / desiredPitch).roundToInt())
+                        val segs = min(maxSegsByBudget, segsByPitch).coerceAtLeast(1)
+                        val backbone = if (segs == 1) {
+                            listOf(simplified.first(), simplified.last())
+                        } else {
+                            resamplePolyline(simplified, segs)
+                        }
+                        val loopW = (0.55f + (pct / 100f) * 0.25f).coerceIn(0.48f, 0.90f)
+                        val chain = ArrayList<StitchPoint>(backbone.size * 5)
+                        chain.add(StitchPoint(pts.first().x, pts.first().y, StitchKind.NORMAL, obj.colorIndex))
+                        for (bi in 0 until backbone.size - 1) {
+                            val a = backbone[bi]
+                            val b = backbone[bi + 1]
+                            val dx = b.x - a.x
+                            val dy = b.y - a.y
+                            val segLen = hypot(dx, dy)
+                            if (segLen < 0.05f) continue
+                            val ux = dx / segLen
+                            val uy = dy / segLen
+                            val nx = -uy
+                            val ny = ux
+                            val mx = (a.x + b.x) * 0.5f
+                            val my = (a.y + b.y) * 0.5f
+                            chain.add(StitchPoint(mx + nx * loopW, my + ny * loopW, StitchKind.NORMAL, obj.colorIndex))
+                            chain.add(StitchPoint(b.x + ux * (segLen * 0.12f), b.y + uy * (segLen * 0.12f), StitchKind.NORMAL, obj.colorIndex))
+                            chain.add(StitchPoint(mx - nx * loopW, my - ny * loopW, StitchKind.NORMAL, obj.colorIndex))
+                            chain.add(StitchPoint(a.x + ux * (segLen * 0.24f), a.y + uy * (segLen * 0.24f), StitchKind.NORMAL, obj.colorIndex))
+                            val endX = if (bi == backbone.lastIndex - 1) pts.last().x else b.x
+                            val endY = if (bi == backbone.lastIndex - 1) pts.last().y else b.y
+                            chain.add(StitchPoint(endX, endY, StitchKind.NORMAL, obj.colorIndex))
+                        }
+                        if (chain.size == 1) {
+                            chain.add(StitchPoint(pts.last().x, pts.last().y, StitchKind.NORMAL, obj.colorIndex))
+                        }
+                        chain
+                    }
+                    else -> {
+                        // CHENILLE_MOSS tufts distributed across preserved traversal path
+                        val centers = (islandBudget / 3).coerceIn(2, pts.size)
+                        val kept = ArrayList<PointMm>(centers)
+                        var lastAddedIdx = -1
+                        for (k in 0 until centers) {
+                            val targetIdx = if (centers == 1) 0 else ((k.toFloat() / (centers - 1)) * (pts.size - 1)).roundToInt()
+                            val safeIdx = targetIdx.coerceIn(lastAddedIdx + 1, pts.lastIndex - (centers - 1 - k))
+                            kept.add(pts[safeIdx])
+                            lastAddedIdx = safeIdx
+                        }
+                        kept[0] = pts.first()
+                        kept[kept.lastIndex] = pts.last()
+
+                        val tuftR = (1.10f + (pct / 100f) * 0.90f).coerceIn(0.90f, 2.2f)
+                        val mossOut = ArrayList<StitchPoint>(kept.size * 3)
+                        for ((kIdx, pt) in kept.withIndex()) {
+                            val a = kIdx * 1.35f
+                            val l1 = StitchPoint(pt.x + cos(a) * tuftR, pt.y + sin(a) * tuftR, StitchKind.NORMAL, obj.colorIndex)
+                            val l2 = StitchPoint(pt.x - cos(a + 1.0f) * tuftR * 0.7f, pt.y - sin(a + 1.0f) * tuftR * 0.7f, StitchKind.NORMAL, obj.colorIndex)
+                            val anchor = StitchPoint(pt.x, pt.y, StitchKind.NORMAL, obj.colorIndex)
+                            if (kIdx == kept.lastIndex) {
+                                mossOut.add(l1)
+                                mossOut.add(l2)
+                                mossOut.add(anchor)
+                            } else {
+                                mossOut.add(anchor)
+                                mossOut.add(l1)
+                                mossOut.add(l2)
+                            }
+                        }
+                        mossOut
+                    }
+                }
+
+                for (st in islandStitches) {
+                    rebuiltStitches.add(st)
+                    if (st.kind == StitchKind.NORMAL) {
+                        rebuiltNormals.add(PointMm(st.x, st.y))
+                    }
+                }
+            }
+
+            if (rebuiltNormals.size < 2) return obj
+            val nextSpacing = (max(obj.params.stitchSpacingMm, 1.05f) / (1f - pct / 100f)).coerceIn(0.95f, 3.60f)
+            val nextLength = (max(obj.params.stitchLengthMm, 2.2f) * (1f + pct / 120f)).coerceIn(1.8f, 6.50f)
+            return obj.copy(
+                geometry = ObjectGeometry.RawStitchBlock(rebuiltNormals),
+                params = obj.params.copy(
+                    stitchType = resolvedType,
+                    stitchSpacingMm = nextSpacing,
+                    stitchLengthMm = nextLength,
+                    underlay1 = if (stripUnderlayIfAggressive && pct >= 35f) UnderlayType.NONE else obj.params.underlay1,
+                    underlay2 = if (stripUnderlayIfAggressive && pct >= 20f) UnderlayType.NONE else obj.params.underlay2,
+                    reverseStitchPath = false
+                ),
+                entryPoint = rebuiltNormals.first(),
+                exitPoint = rebuiltNormals.last(),
+                cachedStitches = rebuiltStitches
+            )
+        }
+
+        val beforeCount = obj.stitchCount
+        val targetMax = (beforeCount * (1f - pct / 100f)).roundToInt()
+            .coerceAtLeast(3)
+            .let { desired -> if (beforeCount >= 12) min(desired, beforeCount - 1) else desired }
         val scaleFactor = 1f / (1f - pct / 100f)
-        val newSpacing = (obj.params.stitchSpacingMm * scaleFactor).coerceIn(0.30f, 2.50f)
-        val newLength = if (obj.params.stitchType == StitchType.RUN || obj.params.stitchType == StitchType.TRIPLE_RUN) {
+
+        var newSpacing = if (chenilleMode && resolvedType == StitchType.CHENILLE_MOSS) {
+            (max(obj.params.stitchSpacingMm, 1.05f) * scaleFactor).coerceIn(0.90f, 3.60f)
+        } else if (chenilleMode && resolvedType == StitchType.CHENILLE_CHAIN) {
+            obj.params.stitchSpacingMm.coerceIn(0.85f, 3.60f)
+        } else {
+            (obj.params.stitchSpacingMm * scaleFactor).coerceIn(0.30f, 2.50f)
+        }
+
+        var newLength = if (chenilleMode && resolvedType == StitchType.CHENILLE_CHAIN) {
+            (max(obj.params.stitchLengthMm, 2.2f) * (1f + pct / 110f)).coerceIn(1.6f, 6.5f)
+        } else if (!chenilleMode && (resolvedType == StitchType.RUN || resolvedType == StitchType.TRIPLE_RUN)) {
             (obj.params.stitchLengthMm * (1f + pct / 180f)).coerceIn(1.5f, 9.0f)
         } else {
             obj.params.stitchLengthMm
         }
-        val newUnderlay1 = if (stripUnderlayIfAggressive && pct >= 40f) {
+
+        var newUnderlay1 = if (stripUnderlayIfAggressive && pct >= 35f) {
             UnderlayType.NONE
         } else {
             obj.params.underlay1
         }
-        val newUnderlay2 = if (stripUnderlayIfAggressive && pct >= 25f) {
+        val newUnderlay2 = if ((stripUnderlayIfAggressive && pct >= 20f) || chenilleMode) {
             UnderlayType.NONE
         } else {
             obj.params.underlay2
         }
-        return regenerate(
+
+        var regen = regenerate(
             obj.copy(
                 params = obj.params.copy(
+                    stitchType = resolvedType,
                     stitchSpacingMm = newSpacing,
                     stitchLengthMm = newLength,
                     underlay1 = newUnderlay1,
@@ -1323,6 +1558,33 @@ object StitchEngine {
                 )
             )
         )
+
+        if (beforeCount >= 12) {
+            var guard = 0
+            while (regen.stitchCount > targetMax && guard < 6) {
+                guard++
+                if (resolvedType == StitchType.CHENILLE_CHAIN) {
+                    newLength = (newLength * 1.22f).coerceAtMost(6.5f)
+                } else {
+                    newSpacing = (newSpacing * 1.24f).coerceAtMost(if (chenilleMode) 3.6f else 2.5f)
+                }
+                if (guard >= 2 && stripUnderlayIfAggressive) {
+                    newUnderlay1 = UnderlayType.NONE
+                }
+                regen = regenerate(
+                    obj.copy(
+                        params = obj.params.copy(
+                            stitchType = resolvedType,
+                            stitchSpacingMm = newSpacing,
+                            stitchLengthMm = newLength,
+                            underlay1 = newUnderlay1,
+                            underlay2 = newUnderlay2
+                        )
+                    )
+                )
+            }
+        }
+        return regen
     }
 
     /**
@@ -1356,6 +1618,8 @@ object StitchEngine {
         if (part1Pts.size < 2) return null to obj
         if (part2Pts.size < 2) return obj to null
 
+        val preservedType = if (obj.params.stitchType.isChenille) obj.params.stitchType else StitchType.CHENILLE_MOSS
+
         // Preserve original start on Part 1 and original end on Part 2
         val p1 = regenerate(
             EmbroideryObject(
@@ -1364,7 +1628,7 @@ object StitchEngine {
                 toolLabel = obj.toolLabel,
                 colorIndex = obj.colorIndex,
                 geometry = ObjectGeometry.RawStitchBlock(part1Pts),
-                params = obj.params.copy(stitchType = StitchType.RUN),
+                params = obj.params.copy(stitchType = preservedType),
                 entryPoint = originalStart,
                 exitPoint = part1Pts.last(),
                 visible = obj.visible,
@@ -1378,7 +1642,7 @@ object StitchEngine {
                 toolLabel = obj.toolLabel,
                 colorIndex = obj.colorIndex,
                 geometry = ObjectGeometry.RawStitchBlock(part2Pts),
-                params = obj.params.copy(stitchType = StitchType.RUN),
+                params = obj.params.copy(stitchType = preservedType),
                 entryPoint = part2Pts.first(),
                 exitPoint = originalEnd,
                 visible = obj.visible,
@@ -1588,6 +1852,7 @@ object StitchEngine {
         if (clusters.size <= 1) return listOf(obj)
 
         val labelPrefix = if (arabicUi) "جزء" else "Part"
+        val preservedType = if (obj.params.stitchType.isChenille) obj.params.stitchType else StitchType.CHENILLE_MOSS
         return clusters.mapIndexed { idx, pts ->
             regenerate(
                 EmbroideryObject(
@@ -1596,7 +1861,7 @@ object StitchEngine {
                     toolLabel = obj.toolLabel,
                     colorIndex = obj.colorIndex,
                     geometry = ObjectGeometry.RawStitchBlock(pts),
-                    params = obj.params.copy(stitchType = StitchType.RUN),
+                    params = obj.params.copy(stitchType = preservedType),
                     visible = obj.visible,
                     locked = obj.locked,
                     trimBeforeEntry = clusterTrimBefore.getOrElse(idx) { false }
@@ -1705,13 +1970,14 @@ object StitchEngine {
         }
         if (isolatedRaw.size < 2) return null
 
+        val preservedType = if (obj.params.stitchType.isChenille) obj.params.stitchType else StitchType.CHENILLE_MOSS
         val isolatedObj = EmbroideryObject(
             id = "${obj.id}_part_${System.nanoTime()}",
             name = partName,
             toolLabel = obj.toolLabel,
             colorIndex = obj.colorIndex,
             geometry = ObjectGeometry.RawStitchBlock(isolatedRaw),
-            params = obj.params.copy(stitchType = StitchType.RUN),
+            params = obj.params.copy(stitchType = preservedType),
             entryPoint = isolatedRaw.first(),
             exitPoint = isolatedRaw.last(),
             visible = obj.visible,
@@ -1728,7 +1994,7 @@ object StitchEngine {
                     toolLabel = obj.toolLabel,
                     colorIndex = obj.colorIndex,
                     geometry = ObjectGeometry.RawStitchBlock(seg),
-                    params = obj.params.copy(stitchType = StitchType.RUN),
+                    params = obj.params.copy(stitchType = preservedType),
                     visible = obj.visible,
                     locked = obj.locked,
                     trimBeforeEntry = false
@@ -2563,6 +2829,7 @@ object StitchEngine {
 
         val labelPrefix = if (arabicUi) "جزء" else "Part"
         val baseTime = System.nanoTime()
+        val preservedType = if (obj.params.stitchType.isChenille) obj.params.stitchType else StitchType.CHENILLE_MOSS
         return clusters.mapIndexed { idx, cluster ->
             val normalPts = cluster.stitches
                 .filter { it.kind == StitchKind.NORMAL }
@@ -2574,7 +2841,7 @@ object StitchEngine {
                 toolLabel = obj.toolLabel,
                 colorIndex = obj.colorIndex,
                 geometry = ObjectGeometry.RawStitchBlock(normalPts),
-                params = obj.params.copy(stitchType = StitchType.RUN, minDeadStitchMm = 0f),
+                params = obj.params.copy(stitchType = preservedType, minDeadStitchMm = 0f),
                 visible = obj.visible,
                 locked = obj.locked,
                 trimBeforeEntry = cluster.trimBefore,
@@ -4188,6 +4455,7 @@ object StitchEngine {
                 val rightPts = normals.subList(bestStitchIdx + 1, normals.size)
                 if (leftPts.size >= 2 && rightPts.size >= 2) {
                     val pLabel = if (arabicUi) "قسم" else "Seg"
+                    val preservedType = if (target.params.stitchType.isChenille) target.params.stitchType else StitchType.CHENILLE_MOSS
                     val leftObj = regenerate(
                         EmbroideryObject(
                             id = target.id,
@@ -4195,7 +4463,7 @@ object StitchEngine {
                             toolLabel = target.toolLabel,
                             colorIndex = target.colorIndex,
                             geometry = ObjectGeometry.RawStitchBlock(leftPts),
-                            params = target.params.copy(stitchType = StitchType.RUN),
+                            params = target.params.copy(stitchType = preservedType),
                             visible = target.visible,
                             locked = target.locked,
                             trimBeforeEntry = target.trimBeforeEntry
@@ -4208,7 +4476,7 @@ object StitchEngine {
                             toolLabel = target.toolLabel,
                             colorIndex = target.colorIndex,
                             geometry = ObjectGeometry.RawStitchBlock(rightPts),
-                            params = target.params.copy(stitchType = StitchType.RUN),
+                            params = target.params.copy(stitchType = preservedType),
                             visible = target.visible,
                             locked = target.locked,
                             trimBeforeEntry = true
@@ -4994,16 +5262,16 @@ object StitchEngine {
             val closedLoop = expanded + expanded.first()
             regenerate(
                 EmbroideryObject(
-                    id = "satin_border_${System.nanoTime()}",
-                    name = if (arabicUi) "برواز تطريز ساتان" else "Satin Border",
-                    toolLabel = "Satin Border",
+                    id = "moss_border_${System.nanoTime()}",
+                    name = if (arabicUi) "برواز شنيط موس" else "Chenille Moss Border",
+                    toolLabel = "Moss Border",
                     colorIndex = targetColor,
                     geometry = ObjectGeometry.OpenShape(closedLoop),
                     params = StitchParams(
-                        stitchType = StitchType.SATIN,
-                        borderWidthMm = borderWidthMm.coerceIn(1.4f, 8.0f),
-                        stitchSpacingMm = 0.36f,
-                        underlay1 = UnderlayType.CENTER_RUN,
+                        stitchType = StitchType.CHENILLE_MOSS,
+                        borderWidthMm = borderWidthMm.coerceIn(2.0f, 8.0f),
+                        stitchSpacingMm = 1.05f,
+                        underlay1 = UnderlayType.EDGE_RUN,
                         underlay2 = UnderlayType.NONE,
                         tieInOut = true
                     ),
@@ -5515,34 +5783,10 @@ object StitchEngine {
     }
 
     private fun inferOutlineStitchType(pts: List<PointMm>, baseParams: StitchParams): StitchType {
-        if (baseParams.stitchType == StitchType.CHENILLE_CHAIN ||
-            baseParams.stitchType == StitchType.TRIPLE_RUN ||
-            baseParams.stitchType == StitchType.SATIN ||
-            baseParams.stitchType == StitchType.RUN
-        ) {
+        if (baseParams.stitchType.isChenille) {
             return baseParams.stitchType
         }
-        if (pts.size < 8) return StitchType.RUN
-        var sharpReversals = 0
-        var totalSteps = 0
-        for (i in 1 until pts.lastIndex) {
-            val dx1 = pts[i].x - pts[i - 1].x
-            val dy1 = pts[i].y - pts[i - 1].y
-            val dx2 = pts[i + 1].x - pts[i].x
-            val dy2 = pts[i + 1].y - pts[i].y
-            val l1 = hypot(dx1, dy1)
-            val l2 = hypot(dx2, dy2)
-            if (l1 > 0.2f && l2 > 0.2f) {
-                val dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
-                if (dot < -0.5f) sharpReversals++
-                totalSteps++
-            }
-        }
-        return if (totalSteps > 0 && sharpReversals.toFloat() / totalSteps >= 0.45f) {
-            StitchType.SATIN
-        } else {
-            StitchType.RUN
-        }
+        return StitchType.CHENILLE_CHAIN
     }
 
     /**

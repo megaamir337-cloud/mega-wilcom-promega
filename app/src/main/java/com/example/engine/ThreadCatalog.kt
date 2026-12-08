@@ -53,7 +53,7 @@ object ThreadCatalog {
             name = "Pure Cotton",
             nameAr = "قطن صافي",
             pullCompMm = 0.20f,
-            defaultSpacingMm = 0.40f,
+            defaultSpacingMm = 1.05f,
             underlay1 = UnderlayType.EDGE_RUN,
             underlay2 = UnderlayType.NONE
         ),
@@ -62,25 +62,25 @@ object ThreadCatalog {
             name = "Piqué Polo",
             nameAr = "بيكيه بولو",
             pullCompMm = 0.35f,
-            defaultSpacingMm = 0.38f,
+            defaultSpacingMm = 1.00f,
             underlay1 = UnderlayType.EDGE_RUN,
-            underlay2 = UnderlayType.TATAMI
+            underlay2 = UnderlayType.NONE
         ),
         FabricPreset(
             id = "fleece",
             name = "Heavy Fleece",
             nameAr = "ميلتون / صوف",
             pullCompMm = 0.45f,
-            defaultSpacingMm = 0.36f,
-            underlay1 = UnderlayType.TATAMI,
-            underlay2 = UnderlayType.ZIGZAG
+            defaultSpacingMm = 0.95f,
+            underlay1 = UnderlayType.EDGE_RUN,
+            underlay2 = UnderlayType.CENTER_RUN
         ),
         FabricPreset(
             id = "denim",
             name = "Denim / Canvas",
             nameAr = "جينز / كانفاس",
             pullCompMm = 0.15f,
-            defaultSpacingMm = 0.42f,
+            defaultSpacingMm = 1.15f,
             underlay1 = UnderlayType.CENTER_RUN,
             underlay2 = UnderlayType.NONE
         ),
@@ -89,8 +89,8 @@ object ThreadCatalog {
             name = "Silk / Delicate",
             nameAr = "حرير / ناعم",
             pullCompMm = 0.10f,
-            defaultSpacingMm = 0.45f,
-            underlay1 = UnderlayType.CENTER_RUN,
+            defaultSpacingMm = 1.25f,
+            underlay1 = UnderlayType.NONE,
             underlay2 = UnderlayType.NONE
         ),
         FabricPreset(
@@ -98,9 +98,9 @@ object ThreadCatalog {
             name = "Cap / Buckram",
             nameAr = "كاب صلب",
             pullCompMm = 0.25f,
-            defaultSpacingMm = 0.38f,
+            defaultSpacingMm = 1.00f,
             underlay1 = UnderlayType.CENTER_RUN,
-            underlay2 = UnderlayType.DOUBLE_ZIGZAG
+            underlay2 = UnderlayType.NONE
         )
     )
 

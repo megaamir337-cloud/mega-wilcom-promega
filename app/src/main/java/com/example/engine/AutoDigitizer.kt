@@ -106,9 +106,9 @@ object AutoDigitizer {
                                     colorIndex = colorIdx,
                                     geometry = ObjectGeometry.ClosedShape(rect),
                                     params = StitchParams(
-                                        stitchType = StitchType.TATAMI,
-                                        stitchSpacingMm = 0.42f,
-                                        stitchLengthMm = 4.0f,
+                                        stitchType = StitchType.CHENILLE_MOSS,
+                                        stitchSpacingMm = 1.05f,
+                                        stitchLengthMm = 2.4f,
                                         stitchAngleDeg = 45f,
                                         tatamiPattern = TatamiPattern.STANDARD,
                                         underlay1 = UnderlayType.EDGE_RUN

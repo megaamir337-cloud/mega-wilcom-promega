@@ -1992,7 +1992,7 @@ fun EmbroideryCanvasViewport(
                                             .height(34.dp)
                                             .testTag("contour_to_border_btn")
                                     ) {
-                                        Text(if (ar) "برواز رن" else "Run Border", style = MaterialTheme.typography.labelSmall)
+                                        Text(if (ar) "برواز سلسلة" else "Chain Border", style = MaterialTheme.typography.labelSmall)
                                     }
 
                                     Button(
@@ -2003,7 +2003,7 @@ fun EmbroideryCanvasViewport(
                                             .height(34.dp)
                                             .testTag("contour_to_satin_border_btn")
                                     ) {
-                                        Text(if (ar) "برواز ساتان" else "Satin Border", style = MaterialTheme.typography.labelSmall)
+                                        Text(if (ar) "برواز موس" else "Moss Border", style = MaterialTheme.typography.labelSmall)
                                     }
 
                                     Button(
@@ -2014,7 +2014,7 @@ fun EmbroideryCanvasViewport(
                                             .height(34.dp)
                                             .testTag("contour_to_fill_btn")
                                     ) {
-                                        Text(if (ar) "تعبئة" else "Fill", style = MaterialTheme.typography.labelSmall)
+                                        Text(if (ar) "تعبئة موس" else "Moss Fill", style = MaterialTheme.typography.labelSmall)
                                     }
 
                                     Button(
@@ -2061,7 +2061,7 @@ fun EmbroideryCanvasViewport(
                                             .height(34.dp)
                                             .testTag("contour_to_border_btn")
                                     ) {
-                                        Text(if (ar) "تحويل لبرواز" else "To Border", style = MaterialTheme.typography.labelSmall)
+                                        Text(if (ar) "برواز شنيط" else "Chenille Border", style = MaterialTheme.typography.labelSmall)
                                     }
 
                                     Button(
