@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -226,18 +227,31 @@ fun BottomPaletteAndStatusBar(
                         .clip(RoundedCornerShape(4.dp))
                         .clickable(onClick = onOpenResizeDialog)
                         .testTag("status_size_pill"),
-                    color = MaterialTheme.colorScheme.surfaceVariant
+                    shape = RoundedCornerShape(4.dp),
+                    color = StudioCobalt.copy(alpha = 0.14f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, StudioCobalt.copy(alpha = 0.55f))
                 ) {
-                    Text(
-                        text = if (ar) {
-                            "ع:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.width, 1)}×ط:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.height, 1)} مم"
-                        } else {
-                            "W:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.width, 1)}×H:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.height, 1)} mm"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AspectRatio,
+                            contentDescription = if (ar) "تغيير الحجم" else "Resize",
+                            tint = StudioCobalt,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = if (ar) {
+                                "ع:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.width, 1)}×ط:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.height, 1)} مم"
+                            } else {
+                                "W:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.width, 1)}×H:${com.example.util.LocaleNumberUtils.formatDecimal(bounds.height, 1)} mm"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
                 StatusCell(if (ar) "غرز: ${doc.totalStitches}" else "Stitches: ${doc.totalStitches}")
                 val activeInner = state.activeInnerSelection

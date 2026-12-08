@@ -850,6 +850,9 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             val updatedDoc = _uiState.value.activeDoc
             val newBounds = updatedDoc.bounds
             val newStitches = updatedDoc.totalStitches
+            if (coversAll) {
+                keepResizedBoundsInView(newBounds, centerInHoop = false)
+            }
             if (_uiState.value.activeInnerSelection?.let { !it.isManualContour } == true) {
                 refreshAutoInnerSelection(clearClip = true)
             }
@@ -867,17 +870,19 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        fun buildScaled(): DesignDocument = baseDoc.copy(
-            objects = baseDoc.objects.map { obj ->
-                if (obj.id in targetIds && !obj.locked) {
-                    StitchEngine.scaleObjectWithDensity(obj, safeSx, safeSy, pivot)
-                } else obj
-            },
-            startAnchor = scaleAnchor(baseDoc.startAnchor),
-            endAnchor = scaleAnchor(baseDoc.endAnchor),
-            leadInJumpOffsetMm = if (coversAll) {
-                baseDoc.leadInJumpOffsetMm?.let { PointMm(it.x * safeSx, it.y * safeSy) }
-            } else baseDoc.leadInJumpOffsetMm
+        fun buildScaled(): DesignDocument = StitchEngine.syncStartEndAnchors(
+            baseDoc.copy(
+                objects = baseDoc.objects.map { obj ->
+                    if (obj.id in targetIds && !obj.locked) {
+                        StitchEngine.scaleObjectWithDensity(obj, safeSx, safeSy, pivot)
+                    } else obj
+                },
+                startAnchor = scaleAnchor(baseDoc.startAnchor),
+                endAnchor = scaleAnchor(baseDoc.endAnchor),
+                leadInJumpOffsetMm = if (coversAll) {
+                    baseDoc.leadInJumpOffsetMm?.let { PointMm(it.x * safeSx, it.y * safeSy) }
+                } else baseDoc.leadInJumpOffsetMm
+            )
         )
 
         if (targetStitchLoad <= 5_000) {
@@ -1195,13 +1200,15 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 else -> pt
             }
-            return curDoc.copy(
-                objects = curDoc.objects.map { o -> if (o.id == obj.id) transformedObj else o },
-                startAnchor = transformAnchor(curDoc.startAnchor),
-                endAnchor = transformAnchor(curDoc.endAnchor),
-                leadInJumpOffsetMm = if (coversAll) {
-                    curDoc.leadInJumpOffsetMm?.let { PointMm(it.x * sx, it.y * sy) }
-                } else curDoc.leadInJumpOffsetMm
+            return StitchEngine.syncStartEndAnchors(
+                curDoc.copy(
+                    objects = curDoc.objects.map { o -> if (o.id == obj.id) transformedObj else o },
+                    startAnchor = transformAnchor(curDoc.startAnchor),
+                    endAnchor = transformAnchor(curDoc.endAnchor),
+                    leadInJumpOffsetMm = if (coversAll) {
+                        curDoc.leadInJumpOffsetMm?.let { PointMm(it.x * sx, it.y * sy) }
+                    } else curDoc.leadInJumpOffsetMm
+                )
             )
         }
 
@@ -1850,6 +1857,35 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun keepResizedBoundsInView(newBounds: RectMm, centerInHoop: Boolean) {
+        val vw = viewportWidthPx.coerceAtLeast(100f)
+        val vh = viewportHeightPx.coerceAtLeast(100f)
+        val basePx = lastBasePxPerMm.coerceAtLeast(1f)
+        val curZoom = _uiState.value.zoom
+        val curPan = _uiState.value.panMm
+        val pxPerMm = basePx * curZoom
+        val wPx = newBounds.width * pxPerMm
+        val hPx = newBounds.height * pxPerMm
+        val targetZoom = when {
+            wPx > vw * 0.96f || hPx > vh * 0.96f -> {
+                val fitScalePx = min(
+                    (vw * 0.84f) / max(newBounds.width * 1.08f, 12f),
+                    (vh * 0.82f) / max(newBounds.height * 1.08f, 12f)
+                )
+                (fitScalePx / basePx).coerceIn(0.05f, 20.0f)
+            }
+            max(wPx, hPx) < 28f && max(newBounds.width, newBounds.height) >= 4f -> {
+                val minVisibleScalePx = 56f / max(newBounds.width, newBounds.height)
+                max(curZoom, (minVisibleScalePx / basePx).coerceIn(0.05f, 20.0f))
+            }
+            else -> curZoom
+        }
+        val nextPan = if (centerInHoop) PointMm(-newBounds.centerX, -newBounds.centerY) else curPan
+        if (targetZoom != curZoom || nextPan != curPan) {
+            setZoomAndPan(targetZoom, nextPan)
+        }
+    }
+
     fun resizeDesignOrSelection(
         scaleX: Float,
         scaleY: Float,
@@ -1861,6 +1897,16 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val doc = snapshot.activeDoc
         val prevStitches = doc.totalStitches
         val targetIds = if (wholeDesign || snapshot.selectedObjectIds.isEmpty()) emptySet() else snapshot.selectedObjectIds
+        val hasUnlockedTargets = doc.objects.any { !it.locked && (targetIds.isEmpty() || it.id in targetIds) }
+        if (!hasUnlockedTargets) {
+            val ar = snapshot.arabicUi
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ar) "العناصر المحددة مقفولة — فك القفل أو اختر كامل التصميم" else "Selected objects are locked"
+                )
+            }
+            return
+        }
         viewModelScope.launch(Dispatchers.Default) {
             val resized = StitchEngine.resizeDesignObjects(
                 doc = doc,
@@ -1874,8 +1920,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                 val updatedDoc = _uiState.value.activeDoc
                 val newBounds = updatedDoc.bounds
                 val newStitches = updatedDoc.totalStitches
-                if (wholeDesign && centerAtOrigin) {
-                    zoomToFit(updatedDoc)
+                if (wholeDesign) {
+                    keepResizedBoundsInView(newBounds, centerInHoop = centerAtOrigin)
                 }
                 if (_uiState.value.activeInnerSelection != null) {
                     refreshAutoInnerSelection(clearClip = true)
@@ -2612,9 +2658,10 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun buildDocumentFromDecodedParts(
         fileName: String,
-        parts: List<DstCodec.DstDecodedPart>,
+        decoded: DstCodec.DstDecodedDesign,
         formatTag: String
     ): DesignDocument? {
+        val parts = decoded.parts
         if (parts.isEmpty()) return null
         var prevColor = parts.first().colorBlockIndex
         val rawObjs = parts.mapIndexed { idx, part ->
@@ -2639,37 +2686,84 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
             palette = ThreadCatalog.defaultPalette
         )
         val b = rawDoc.bounds
-        return if (rawObjs.isNotEmpty() && hypot(b.centerX, b.centerY) > 10f) {
-            rawDoc.copy(objects = rawObjs.map { StitchEngine.translateObjectFast(it, -b.centerX, -b.centerY) })
+        val needCenter = rawObjs.isNotEmpty() && hypot(b.centerX, b.centerY) > 10f
+        val shiftX = if (needCenter) -b.centerX else 0f
+        val shiftY = if (needCenter) -b.centerY else 0f
+
+        val firstNormal = decoded.firstNormalStitch
+        val leadJumpDist = if (firstNormal != null) hypot(firstNormal.x, firstNormal.y) else 0f
+        val leadInOffset = if (
+            firstNormal != null &&
+            (decoded.hadInitialJump || leadJumpDist > 3.5f) &&
+            leadJumpDist > 1.0f
+        ) {
+            PointMm(-firstNormal.x, -firstNormal.y)
         } else {
-            rawDoc
+            null
         }
+
+        val lastNormal = decoded.lastNormalStitch
+        val trailingDist = if (lastNormal != null) {
+            hypot(decoded.finalPoint.x - lastNormal.x, decoded.finalPoint.y - lastNormal.y)
+        } else {
+            0f
+        }
+        val endAnchor = if (decoded.hadTrailingJump && lastNormal != null && trailingDist > 1.0f) {
+            PointMm(decoded.finalPoint.x + shiftX, decoded.finalPoint.y + shiftY)
+        } else {
+            null
+        }
+
+        val shiftedObjs = if (needCenter) {
+            rawObjs.map { StitchEngine.translateObjectFast(it, shiftX, shiftY) }
+        } else {
+            rawObjs
+        }
+        return rawDoc.copy(
+            objects = shiftedObjs,
+            leadInJumpOffsetMm = leadInOffset,
+            endAnchor = endAnchor
+        )
     }
+
+    private fun buildDocumentFromDecodedParts(
+        fileName: String,
+        parts: List<DstCodec.DstDecodedPart>,
+        formatTag: String
+    ): DesignDocument? = buildDocumentFromDecodedParts(
+        fileName = fileName,
+        decoded = DstCodec.DstDecodedDesign(parts = parts),
+        formatTag = formatTag
+    )
 
     private fun parseDesignBytes(fileName: String, bytes: ByteArray): DesignDocument? {
         val lower = fileName.lowercase()
         return when {
             lower.endsWith(".dsb") -> {
-                val parts = DstCodec.decodeDsbParts(bytes)
-                buildDocumentFromDecodedParts(fileName, parts, "DSB")
+                val decoded = DstCodec.decodeDsbPartsWithOrigins(bytes)
+                buildDocumentFromDecodedParts(fileName, decoded, "DSB")
             }
             lower.endsWith(".emp") || lower.endsWith(".emb") -> {
                 when (val decoded = DstCodec.decodeEmp(bytes)) {
                     is DstCodec.EmpDecodeResult.ParametricJson ->
                         runCatching { DesignSerializer.fromJson(decoded.json) }.getOrNull()?.copy(name = fileName)
                     is DstCodec.EmpDecodeResult.MachineParts ->
-                        buildDocumentFromDecodedParts(fileName, decoded.parts, decoded.sourceKind)
+                        buildDocumentFromDecodedParts(
+                            fileName = fileName,
+                            decoded = decoded.decodedDesign ?: DstCodec.DstDecodedDesign(decoded.parts),
+                            formatTag = decoded.sourceKind
+                        )
                     null -> null
                 }
             }
             lower.endsWith(".dst") -> {
-                val decodedParts = if (DstCodec.looksLikeDsbBody(bytes, 512)) {
-                    DstCodec.decodeDsbParts(bytes)
+                val decoded = if (DstCodec.looksLikeDsbBody(bytes, 512)) {
+                    DstCodec.decodeDsbPartsWithOrigins(bytes)
                 } else {
-                    DstCodec.decodeDstParts(bytes)
+                    DstCodec.decodeDstPartsWithOrigins(bytes)
                 }
-                if (decodedParts.isNotEmpty()) {
-                    buildDocumentFromDecodedParts(fileName, decodedParts, "DST")
+                if (decoded.parts.isNotEmpty()) {
+                    buildDocumentFromDecodedParts(fileName, decoded, "DST")
                 } else {
                     val fallbackParts = DstCodec.decodeDst(bytes).mapIndexed { idx, pts ->
                         DstCodec.DstDecodedPart(idx, pts)
@@ -2683,7 +2777,11 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
                         is DstCodec.EmpDecodeResult.ParametricJson ->
                             runCatching { DesignSerializer.fromJson(decoded.json) }.getOrNull()
                         is DstCodec.EmpDecodeResult.MachineParts ->
-                            buildDocumentFromDecodedParts(fileName, decoded.parts, decoded.sourceKind)
+                            buildDocumentFromDecodedParts(
+                                fileName = fileName,
+                                decoded = decoded.decodedDesign ?: DstCodec.DstDecodedDesign(decoded.parts),
+                                formatTag = decoded.sourceKind
+                            )
                         null -> null
                     }
             }

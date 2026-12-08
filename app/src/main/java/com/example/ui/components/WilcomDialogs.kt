@@ -1036,19 +1036,27 @@ fun ResizeDesignDialog(
     doc: DesignDocument,
     hasSelection: Boolean,
     selectedBounds: RectMm?,
+    selectedStitchesCount: Int = 0,
+    preferWholeDesign: Boolean = true,
     arabicUi: Boolean,
     onConfirm: (sx: Float, sy: Float, wholeDesign: Boolean, centerAtOrigin: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var wholeDesign by remember(doc.id, hasSelection) { mutableStateOf(!hasSelection) }
+    var wholeDesign by remember(doc.id, hasSelection, preferWholeDesign) {
+        mutableStateOf(preferWholeDesign || !hasSelection)
+    }
     var lockAspect by remember { mutableStateOf(false) }
     var centerAtOrigin by remember { mutableStateOf(true) }
 
     val baseBounds = remember(doc.objects, selectedBounds, wholeDesign) {
-        if (!wholeDesign && selectedBounds != null && selectedBounds.width > 0f) selectedBounds else doc.bounds
+        if (!wholeDesign && selectedBounds != null && (selectedBounds.width > 0f || selectedBounds.height > 0f)) {
+            selectedBounds
+        } else {
+            doc.bounds
+        }
     }
-    val origW = baseBounds.width.coerceAtLeast(1f)
-    val origH = baseBounds.height.coerceAtLeast(1f)
+    val origW = baseBounds.width.coerceAtLeast(0.5f)
+    val origH = baseBounds.height.coerceAtLeast(0.5f)
 
     var widthText by remember(doc.id, wholeDesign, origW) {
         mutableStateOf(LocaleNumberUtils.formatDecimal(origW, 1))
@@ -1057,13 +1065,13 @@ fun ResizeDesignDialog(
         mutableStateOf(LocaleNumberUtils.formatDecimal(origH, 1))
     }
 
-    val parsedW = (LocaleNumberUtils.parseLocalizedFloat(widthText) ?: origW).coerceIn(1f, 600f)
-    val parsedH = (LocaleNumberUtils.parseLocalizedFloat(heightText) ?: origH).coerceIn(1f, 600f)
+    val parsedW = (LocaleNumberUtils.parseLocalizedFloat(widthText) ?: origW).coerceIn(0.5f, 3000f)
+    val parsedH = (LocaleNumberUtils.parseLocalizedFloat(heightText) ?: origH).coerceIn(0.5f, 3000f)
     val sxRatio = (parsedW / origW).coerceIn(0.08f, 12f)
     val syRatio = (parsedH / origH).coerceIn(0.08f, 12f)
     val pctW = (sxRatio * 100f).roundToInt()
     val pctH = (syRatio * 100f).roundToInt()
-    val currentStitches = doc.totalStitches
+    val currentStitches = if (!wholeDesign && selectedStitchesCount > 0) selectedStitchesCount else doc.totalStitches
     val estimatedStitches = remember(currentStitches, sxRatio, syRatio) {
         if (currentStitches <= 0) 0 else (currentStitches * (sxRatio * syRatio)).roundToInt().coerceAtLeast(1)
     }
@@ -1074,14 +1082,32 @@ fun ResizeDesignDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 440.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (hasSelection) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ChoiceChip(if (arabicUi) "كامل التصميم" else "Whole Design", wholeDesign) { wholeDesign = true }
-                        ChoiceChip(if (arabicUi) "المحدد فقط" else "Selected Only", !wholeDesign) { wholeDesign = false }
+                if (hasSelection && selectedBounds != null) {
+                    val docB = doc.bounds
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ChoiceChip(
+                            label = if (arabicUi) {
+                                "كامل التصميم (${LocaleNumberUtils.formatDecimal(docB.width, 0)}×${LocaleNumberUtils.formatDecimal(docB.height, 0)})"
+                            } else {
+                                "Whole (${LocaleNumberUtils.formatDecimal(docB.width, 0)}×${LocaleNumberUtils.formatDecimal(docB.height, 0)})"
+                            },
+                            selected = wholeDesign
+                        ) { wholeDesign = true }
+                        ChoiceChip(
+                            label = if (arabicUi) {
+                                "المحدد فقط (${LocaleNumberUtils.formatDecimal(selectedBounds.width, 0)}×${LocaleNumberUtils.formatDecimal(selectedBounds.height, 0)})"
+                            } else {
+                                "Selected (${LocaleNumberUtils.formatDecimal(selectedBounds.width, 0)}×${LocaleNumberUtils.formatDecimal(selectedBounds.height, 0)})"
+                            },
+                            selected = !wholeDesign
+                        ) { wholeDesign = false }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

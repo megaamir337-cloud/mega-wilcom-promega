@@ -1864,13 +1864,18 @@ object StitchEngine {
         }
 
         val scaledGeom = scaleGeometry(obj.geometry, safeSx, safeSy, pivot)
-        val avgScale = ((abs(safeSx) + abs(safeSy)) * 0.5f).coerceIn(0.45f, 2.2f)
+        val avgScale = ((abs(safeSx) + abs(safeSy)) * 0.5f).coerceIn(0.25f, 4.0f)
         val hasBorderWidth = (obj.geometry is ObjectGeometry.OpenShape &&
-            obj.params.stitchType in listOf(StitchType.SATIN, StitchType.ZIGZAG, StitchType.TATAMI, StitchType.APPLIQUE)) ||
+            obj.params.stitchType in listOf(
+                StitchType.SATIN, StitchType.ZIGZAG, StitchType.TATAMI,
+                StitchType.APPLIQUE, StitchType.CHENILLE_MOSS, StitchType.CHENILLE_CHAIN
+            )) ||
             (obj.geometry is ObjectGeometry.ClosedShape &&
-                obj.params.stitchType in listOf(StitchType.ZIGZAG, StitchType.APPLIQUE))
+                obj.params.stitchType in listOf(
+                    StitchType.ZIGZAG, StitchType.APPLIQUE, StitchType.CHENILLE_CHAIN
+                ))
         val updatedParams = if (hasBorderWidth) {
-            obj.params.copy(borderWidthMm = (obj.params.borderWidthMm * avgScale).coerceIn(0.8f, 10.0f))
+            obj.params.copy(borderWidthMm = (obj.params.borderWidthMm * avgScale).coerceIn(0.6f, 12.0f))
         } else {
             obj.params
         }
@@ -1921,10 +1926,10 @@ object StitchEngine {
             val d = hypot(dx, dy)
             val origD = hypot(dx / absSx, dy / absSy)
             val localScale = if (origD > 0.05f) d / origD else 1f
-            val targetStep = origD.coerceIn(1.8f, 3.4f)
-            val maxAllowed = if (isSatinSwing) 8.5f else targetStep * 1.24f
+            val targetStep = origD.coerceIn(1.30f, 3.2f)
+            val maxAllowed = if (isSatinSwing) 7.5f else max(1.75f, targetStep * 1.16f)
             if (localScale > 1.02f && d > maxAllowed && d <= 28.0f) {
-                val divisor = if (isSatinSwing) 6.5f else targetStep
+                val divisor = if (isSatinSwing) 6.0f else targetStep
                 val steps = ceil(d / divisor).toInt().coerceIn(2, 12)
                 for (s in 1..steps) {
                     val t = s.toFloat() / steps.toFloat()
@@ -1972,13 +1977,15 @@ object StitchEngine {
             val flattened = ArrayList<StitchPoint>(runBuf.size)
             for (entry in processed) {
                 val run = entry.points
-                val isSatinSwing = entry.isChainRun && run.size == 2 && runEndToEnd(run).third <= 9.0f
+                val (eDx, eDy, scaledThird) = runEndToEnd(run)
+                val origThird = hypot(eDx / absSx, eDy / absSy)
+                val isSatinSwing = entry.isChainRun && run.size == 2 && (scaledThird <= 9.0f || origThird <= 7.5f)
                 val scaledLen = runPolylineLength(run, invScale = false)
                 val origLen = runPolylineLength(run, invScale = true)
                 val runScale = if (origLen > 0.08f) scaledLen / origLen else 1f
 
-                val adjustedRun = if (!isSatinSwing && runScale < 0.98f && run.size >= 3) {
-                    val adaptiveMinStep = (0.72f + (1f - runScale).coerceIn(0f, 0.7f) * 0.90f).coerceIn(0.68f, 1.50f)
+                val adjustedRun = if (!isSatinSwing && runScale < 0.96f && run.size >= 3) {
+                    val adaptiveMinStep = (0.70f + (1f - runScale).coerceIn(0f, 0.7f) * 1.05f).coerceIn(0.68f, 1.55f)
                     thinPointsAlongRun(run, minStepMm = adaptiveMinStep, mergeCollinearMaxMm = 3.0f)
                 } else {
                     run
@@ -2138,7 +2145,7 @@ object StitchEngine {
         if (ratio1 !in 0.40f..2.50f || ratio2 !in 0.40f..2.50f) return false
         val cosOpp = (fx * bx + fy * by) / (fl * bl)
         val cosPar = (fx * nx + fy * ny) / (fl * nl)
-        return cosOpp <= -0.50f && cosPar >= 0.50f
+        return cosOpp <= -0.35f && cosPar >= 0.35f
     }
 
     private fun processAlternatingFillChains(
@@ -2181,8 +2188,8 @@ object StitchEngine {
                     val (lx, ly, ll) = runEndToEnd(runs[j])
                     val (bx, by, bl) = runEndToEnd(runs[j + 1])
                     if (origLast <= 3.4f && fl > 0.55f && ll > 0.55f && bl > 0.55f &&
-                        (fx * lx + fy * ly) / (fl * ll) >= 0.50f &&
-                        (lx * bx + ly * by) / (ll * bl) <= -0.50f
+                        (fx * lx + fy * ly) / (fl * ll) >= 0.35f &&
+                        (lx * bx + ly * by) / (ll * bl) <= -0.35f
                     ) {
                         totalScaledSpan += scaledLast
                         totalOrigSpan += origLast
@@ -2196,7 +2203,7 @@ object StitchEngine {
                     val avgScaledPitch = totalScaledSpan / spanSteps
                     val avgOrigPitch = totalOrigSpan / spanSteps
                     val perpScale = avgScaledPitch / avgOrigPitch.coerceAtLeast(0.05f)
-                    val targetPitch = avgOrigPitch.coerceIn(0.68f, 1.02f)
+                    val targetPitch = avgOrigPitch.coerceIn(0.45f, 1.15f)
 
                     if (perpScale > 1.02f && avgScaledPitch > targetPitch * 1.04f) {
                         // Add proportional intermediate fill/satin cycles across the whole chain
@@ -2239,7 +2246,7 @@ object StitchEngine {
                             continue
                         }
                     } else if (perpScale < 0.98f && chain.size >= 3) {
-                        val minSafePitch = max(0.68f, avgOrigPitch * 0.90f).coerceAtMost(0.95f)
+                        val minSafePitch = max(0.55f, avgOrigPitch * 0.88f).coerceAtMost(0.95f)
                         if (avgScaledPitch < minSafePitch) {
                             out.add(ChainProcessedRun(chain.first().first, isChainRun = true))
                             out.add(ChainProcessedRun(chain.first().second, isChainRun = true))

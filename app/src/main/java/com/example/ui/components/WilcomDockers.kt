@@ -461,11 +461,13 @@ fun ObjectPropertiesDocker(
     state: WilcomUiState,
     onUpdateParams: ((StitchParams) -> StitchParams) -> Unit,
     onUpdateExactSize: (Float, Float, Float, Float) -> Unit,
+    onResizeWholeDesign: (Float, Float) -> Unit = { _, _ -> },
     onMirrorH: () -> Unit,
     onMirrorV: () -> Unit,
     onRotate90: () -> Unit,
     onCenterToHoop: () -> Unit,
     onOpenThinDensityDialog: () -> Unit = {},
+    onOpenResizeDialog: () -> Unit = {},
     onReversePath: () -> Unit = {},
     onMoveToStart: () -> Unit = {},
     onMoveToEnd: () -> Unit = {},
@@ -507,17 +509,34 @@ fun ObjectPropertiesDocker(
             }
 
             if (obj == null) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (ar) "حدد كائناً من التصميم لتعديل خصائص الغرز والكثافة والبطانة." else "Select an object to inspect and tune stitch type, density, angle, underlay, and transform.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                if (state.activeDoc.objects.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (ar) "التصميم فارغ حالياً — أضف أو استورد تصميماً لتعديل خصائصه وحجمه." else "Design is empty — add or import a design to edit size and properties.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    WholeDesignTransformSection(
+                        state = state,
+                        ar = ar,
+                        onResizeWholeDesign = onResizeWholeDesign,
+                        onMirrorH = onMirrorH,
+                        onMirrorV = onMirrorV,
+                        onRotate90 = onRotate90,
+                        onCenterToHoop = onCenterToHoop,
+                        onOpenThinDensityDialog = onOpenThinDensityDialog,
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp)
                     )
                 }
             } else {
@@ -541,6 +560,7 @@ fun ObjectPropertiesDocker(
                             obj = obj,
                             ar = ar,
                             onUpdateExactSize = onUpdateExactSize,
+                            onOpenResizeDialog = onOpenResizeDialog,
                             onMirrorH = onMirrorH,
                             onMirrorV = onMirrorV,
                             onRotate90 = onRotate90,
@@ -591,7 +611,7 @@ private fun StitchPropertiesTab(
     val unitMm = if (ar) "مم" else "mm"
     LabeledSlider(
         title = if (ar) "الكثافة (المسافة مم)" else "Stitch Spacing (Density)",
-        valueFormatter = { "%.2f $unitMm".format(it) },
+        valueFormatter = { "${LocaleNumberUtils.formatDecimal(it, 2)} $unitMm" },
         value = p.stitchSpacingMm,
         range = 0.28f..2.00f,
         onValueChange = { v -> onUpdateParams { it.copy(stitchSpacingMm = v) } }
@@ -606,7 +626,7 @@ private fun StitchPropertiesTab(
 
     LabeledSlider(
         title = if (ar) "طول الغرزة" else "Stitch Length",
-        valueFormatter = { "%.1f $unitMm".format(it) },
+        valueFormatter = { "${LocaleNumberUtils.formatDecimal(it, 1)} $unitMm" },
         value = p.stitchLengthMm,
         range = 1.5f..8.5f,
         onValueChange = { v -> onUpdateParams { it.copy(stitchLengthMm = v) } }
@@ -739,7 +759,7 @@ private fun UnderlayPropertiesTab(
 
     LabeledSlider(
         title = if (ar) "هامش البطانة الداخلي" else "Underlay Inset",
-        valueFormatter = { "%.1f ${if (ar) "مم" else "mm"}".format(it) },
+        valueFormatter = { "${LocaleNumberUtils.formatDecimal(it, 1)} ${if (ar) "مم" else "mm"}" },
         value = p.underlayInsetMm,
         range = 0.2f..2.5f,
         onValueChange = { v -> onUpdateParams { it.copy(underlayInsetMm = v) } }
@@ -747,10 +767,140 @@ private fun UnderlayPropertiesTab(
 }
 
 @Composable
+private fun WholeDesignTransformSection(
+    state: WilcomUiState,
+    ar: Boolean,
+    onResizeWholeDesign: (Float, Float) -> Unit,
+    onMirrorH: () -> Unit,
+    onMirrorV: () -> Unit,
+    onRotate90: () -> Unit,
+    onCenterToHoop: () -> Unit,
+    onOpenThinDensityDialog: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val doc = state.activeDoc
+    val b = doc.bounds
+    val origW = b.width.coerceAtLeast(1f)
+    val origH = b.height.coerceAtLeast(1f)
+    var lockAspect by remember { mutableStateOf(true) }
+    var wText by remember(doc.id, origW) { mutableStateOf(LocaleNumberUtils.formatDecimal(origW, 1)) }
+    var hText by remember(doc.id, origH) { mutableStateOf(LocaleNumberUtils.formatDecimal(origH, 1)) }
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = if (ar) "تغيير حجم كامل التصميم (${doc.totalStitches} غرزة)" else "Whole Design Resize (${doc.totalStitches} st)",
+            style = MaterialTheme.typography.titleSmall
+        )
+        Text(
+            text = if (ar) {
+                "الحجم الحالي: ${LocaleNumberUtils.formatDecimal(origW, 1)} × ${LocaleNumberUtils.formatDecimal(origH, 1)} مم — يزيد أو ينقص الغرز والصفوف بنسب حقيقية."
+            } else {
+                "Current: ${LocaleNumberUtils.formatDecimal(origW, 1)} × ${LocaleNumberUtils.formatDecimal(origH, 1)} mm — scales stitches & rows proportionally."
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = if (ar) "قفل التناسب (معاً)" else "Lock Aspect",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(checked = lockAspect, onCheckedChange = { lockAspect = it })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(
+                value = wText,
+                onValueChange = { v ->
+                    wText = v
+                    if (lockAspect) {
+                        val nw = LocaleNumberUtils.parseLocalizedFloat(v)
+                        if (nw != null && nw > 0f) {
+                            hText = LocaleNumberUtils.formatDecimal(origH * (nw / origW), 1)
+                        }
+                    }
+                },
+                label = { Text(if (ar) "العرض (مم)" else "W (mm)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f).testTag("props_whole_w_input")
+            )
+            OutlinedTextField(
+                value = hText,
+                onValueChange = { v ->
+                    hText = v
+                    if (lockAspect) {
+                        val nh = LocaleNumberUtils.parseLocalizedFloat(v)
+                        if (nh != null && nh > 0f) {
+                            wText = LocaleNumberUtils.formatDecimal(origW * (nh / origH), 1)
+                        }
+                    }
+                },
+                label = { Text(if (ar) "الطول (مم)" else "H (mm)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f).testTag("props_whole_h_input")
+            )
+        }
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(50, 80, 125, 150, 200).forEach { pct ->
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            wText = LocaleNumberUtils.formatDecimal(origW * pct / 100f, 1)
+                            hText = LocaleNumberUtils.formatDecimal(origH * pct / 100f, 1)
+                        },
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        "$pct%",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+        Button(
+            onClick = {
+                val tw = (LocaleNumberUtils.parseLocalizedFloat(wText) ?: origW).coerceIn(1f, 3000f)
+                val th = (LocaleNumberUtils.parseLocalizedFloat(hText) ?: origH).coerceIn(1f, 3000f)
+                onResizeWholeDesign((tw / origW).coerceIn(0.08f, 12f), (th / origH).coerceIn(0.08f, 12f))
+            },
+            modifier = Modifier.fillMaxWidth().testTag("props_whole_apply_resize_btn")
+        ) {
+            Text(if (ar) "تطبيق الحجم الجديد" else "Apply New Size")
+        }
+
+        HorizontalDivider()
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            FilledTonalButton(onClick = onMirrorH, modifier = Modifier.weight(1f)) {
+                Text(if (ar) "أفقي" else "Flip H", fontSize = 11.sp)
+            }
+            FilledTonalButton(onClick = onMirrorV, modifier = Modifier.weight(1f)) {
+                Text(if (ar) "رأسي" else "Flip V", fontSize = 11.sp)
+            }
+            FilledTonalButton(onClick = onRotate90, modifier = Modifier.weight(1f)) {
+                Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = if (ar) "تدوير 90" else "Rotate 90", modifier = Modifier.size(16.dp))
+            }
+        }
+        FilledTonalButton(onClick = onCenterToHoop, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (ar) "توسيط في الطارة" else "Center in Hoop")
+        }
+        FilledTonalButton(onClick = onOpenThinDensityDialog, modifier = Modifier.fillMaxWidth()) {
+            Text(if (ar) "خف كثافة الغرز %..." else "Reduce Stitch Density %...")
+        }
+    }
+}
+
+@Composable
 private fun TransformPropertiesTab(
     obj: EmbroideryObject,
     ar: Boolean,
     onUpdateExactSize: (Float, Float, Float, Float) -> Unit,
+    onOpenResizeDialog: () -> Unit = {},
     onMirrorH: () -> Unit,
     onMirrorV: () -> Unit,
     onRotate90: () -> Unit,
@@ -761,15 +911,34 @@ private fun TransformPropertiesTab(
     onDeleteSelected: () -> Unit = {}
 ) {
     val bounds = remember(obj) { StitchEngine.boundsOfObject(obj) }
-    var wText by remember(obj.id, bounds.width) { mutableStateOf(LocaleNumberUtils.formatDecimal(bounds.width, 1)) }
-    var hText by remember(obj.id, bounds.height) { mutableStateOf(LocaleNumberUtils.formatDecimal(bounds.height, 1)) }
+    val origW = bounds.width.coerceAtLeast(0.5f)
+    val origH = bounds.height.coerceAtLeast(0.5f)
+    var lockAspect by remember { mutableStateOf(true) }
+    var wText by remember(obj.id, origW) { mutableStateOf(LocaleNumberUtils.formatDecimal(origW, 1)) }
+    var hText by remember(obj.id, origH) { mutableStateOf(LocaleNumberUtils.formatDecimal(origH, 1)) }
     var xText by remember(obj.id, bounds.centerX) { mutableStateOf(LocaleNumberUtils.formatDecimal(bounds.centerX, 1)) }
     var yText by remember(obj.id, bounds.centerY) { mutableStateOf(LocaleNumberUtils.formatDecimal(bounds.centerY, 1)) }
 
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = if (ar) "قفل التناسب (معاً)" else "Lock Aspect",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(checked = lockAspect, onCheckedChange = { lockAspect = it })
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
             value = wText,
-            onValueChange = { wText = it },
+            onValueChange = { v ->
+                wText = v
+                if (lockAspect) {
+                    val nw = LocaleNumberUtils.parseLocalizedFloat(v)
+                    if (nw != null && nw > 0f) {
+                        hText = LocaleNumberUtils.formatDecimal(origH * (nw / origW), 1)
+                    }
+                }
+            },
             label = { Text(if (ar) "العرض (مم)" else "W (mm)") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -777,12 +946,39 @@ private fun TransformPropertiesTab(
         )
         OutlinedTextField(
             value = hText,
-            onValueChange = { hText = it },
+            onValueChange = { v ->
+                hText = v
+                if (lockAspect) {
+                    val nh = LocaleNumberUtils.parseLocalizedFloat(v)
+                    if (nh != null && nh > 0f) {
+                        wText = LocaleNumberUtils.formatDecimal(origW * (nh / origH), 1)
+                    }
+                }
+            },
             label = { Text(if (ar) "الارتفاع (مم)" else "H (mm)") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f)
         )
+    }
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(50, 75, 125, 150, 200).forEach { pct ->
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        wText = LocaleNumberUtils.formatDecimal(origW * pct / 100f, 1)
+                        hText = LocaleNumberUtils.formatDecimal(origH * pct / 100f, 1)
+                    },
+                color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Text(
+                    "$pct%",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+            }
+        }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
@@ -804,8 +1000,8 @@ private fun TransformPropertiesTab(
     }
     Button(
         onClick = {
-            val w = (LocaleNumberUtils.parseLocalizedFloat(wText) ?: bounds.width).coerceAtLeast(1f)
-            val h = (LocaleNumberUtils.parseLocalizedFloat(hText) ?: bounds.height).coerceAtLeast(1f)
+            val w = (LocaleNumberUtils.parseLocalizedFloat(wText) ?: bounds.width).coerceIn(0.5f, 3000f)
+            val h = (LocaleNumberUtils.parseLocalizedFloat(hText) ?: bounds.height).coerceIn(0.5f, 3000f)
             val cx = LocaleNumberUtils.parseLocalizedFloat(xText) ?: bounds.centerX
             val cy = LocaleNumberUtils.parseLocalizedFloat(yText) ?: bounds.centerY
             onUpdateExactSize(w, h, cx, cy)
@@ -815,6 +1011,14 @@ private fun TransformPropertiesTab(
             .testTag("props_apply_transform_btn")
     ) {
         Text(if (ar) "تطبيق الأبعاد" else "Apply Transform")
+    }
+    FilledTonalButton(
+        onClick = onOpenResizeDialog,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("props_open_whole_resize_btn")
+    ) {
+        Text(if (ar) "تكبير / تصغير كامل التصميم..." else "Resize Whole Design...")
     }
 
     HorizontalDivider()

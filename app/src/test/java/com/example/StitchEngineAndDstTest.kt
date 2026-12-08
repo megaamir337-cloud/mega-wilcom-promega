@@ -2176,5 +2176,148 @@ class StitchEngineAndDstTest {
         assertTrue(vm.uiState.value.activeDoc.objects.any { it.id == "ext_open" })
         assertEquals(3, vm.uiState.value.activeDoc.objects.size)
     }
+
+    @Test
+    fun localeNumberUtilsParsesArabicDigitsAndFormatsUsDecimalsUnderArabicLocale() {
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale("ar", "EG"))
+            assertEquals("645.3", com.example.util.LocaleNumberUtils.formatDecimal(645.34f, 1))
+            assertEquals(780.5f, com.example.util.LocaleNumberUtils.parseLocalizedFloat("٧٨٠٫٥")!!, 0.01f)
+            assertEquals(125.75f, com.example.util.LocaleNumberUtils.parseLocalizedFloat("125,75")!!, 0.01f)
+            assertEquals(-42.5f, com.example.util.LocaleNumberUtils.parseLocalizedFloat("−٤٢.٥")!!, 0.01f)
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
+    }
+
+    @Test
+    fun dstImportPreservesTopRightStartOriginAndLargeResizePreservesZoomAndAddsStitches() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = WilcomViewModel(app)
+
+        // Build a large multi-row Tatami flower design positioned down-left from machine origin (0,0),
+        // mimicking a DST file whose machine start point is top-right (0,0) with a lead-in jump to the first flower
+        // and ~650mm tall span (exceeding the old 600mm cap).
+        val stitches = mutableListOf<StitchPoint>()
+        stitches.add(StitchPoint(0f, 0f, StitchKind.JUMP, 0))
+        stitches.add(StitchPoint(-95f, 35f, StitchKind.JUMP, 0))
+
+        // Top flower / multi-row alternating Tatami block near (-95..-45, 35..80)
+        for (row in 0 until 24) {
+            val y = 35f + row * 1.4f
+            val xs = if (row % 2 == 0) (-95..-45 step 2) else (-45 downTo -95 step 2)
+            for (x in xs) {
+                stitches.add(StitchPoint(x.toFloat(), y, StitchKind.NORMAL, 0))
+            }
+        }
+        // Bottom flower in same/next color spanning down to y = +685mm (total height = 650mm)
+        stitches.add(StitchPoint(-120f, 640f, StitchKind.JUMP, 1))
+        for (row in 0 until 20) {
+            val y = 640f + row * 1.8f
+            val xs = if (row % 2 == 0) (-120..-60 step 3) else (-60 downTo -120 step 3)
+            for (x in xs) {
+                stitches.add(StitchPoint(x.toFloat(), y, StitchKind.NORMAL, 1))
+            }
+        }
+
+        val dstBytes = DstCodec.encodeDst("Tall1024", stitches, colorStops = 2, startAtFirstPoint = false)
+        vm.importFileBytes("10-24.dst", dstBytes)
+        val importDeadline = System.currentTimeMillis() + 4_000L
+        while (vm.uiState.value.activeDoc.name != "10-24.dst" && System.currentTimeMillis() < importDeadline) {
+            ShadowLooper.shadowMainLooper().idle()
+            Thread.sleep(20)
+        }
+        ShadowLooper.shadowMainLooper().idle()
+
+        val imported = vm.uiState.value.activeDoc
+        assertEquals("10-24.dst", imported.name)
+        assertNotNull("Lead-in jump from DST top-right origin (0,0) must be preserved", imported.leadInJumpOffsetMm)
+
+        val firstStitch = imported.currentFirstStitch!!
+        val startMarker = imported.effectiveStartPoint!!
+        assertTrue(
+            "Start marker ($startMarker) should stay top-right of first stitch ($firstStitch)",
+            startMarker.x > firstStitch.x + 50f && startMarker.y < firstStitch.y - 20f
+        )
+
+        val origBounds = imported.bounds
+        assertTrue("Initial height should be > 620mm (actual=${origBounds.height})", origBounds.height > 620f)
+        val origStitches = imported.totalStitches
+        vm.setZoomAndPan(0.55f, PointMm(0f, 0f))
+        val zoomBeforeResize = vm.uiState.value.zoom
+
+        // 1. Enlarge by 1.35x -> height must exceed 800mm (no 600mm cap), stitches increase, zoom unchanged
+        vm.resizeDesignOrSelection(scaleX = 1.35f, scaleY = 1.35f, wholeDesign = true, centerAtOrigin = true)
+        val growDeadline = System.currentTimeMillis() + 4_000L
+        while (vm.uiState.value.activeDoc.bounds.height < 750f && System.currentTimeMillis() < growDeadline) {
+            ShadowLooper.shadowMainLooper().idle()
+            Thread.sleep(20)
+        }
+        ShadowLooper.shadowMainLooper().idle()
+
+        val enlarged = vm.uiState.value.activeDoc
+        assertEquals(zoomBeforeResize, vm.uiState.value.zoom, 0.001f)
+        assertTrue("Enlarged height (${enlarged.bounds.height}) must scale past 600mm", enlarged.bounds.height > 800f)
+        assertTrue("Enlarged stitch count (${enlarged.totalStitches}) must exceed original ($origStitches)", enlarged.totalStitches > origStitches + 40)
+        val enlargedFirst = enlarged.currentFirstStitch!!
+        val enlargedStart = enlarged.effectiveStartPoint!!
+        assertTrue(
+            "Top-right start origin must remain top-right after enlarge ($enlargedStart vs $enlargedFirst)",
+            enlargedStart.x > enlargedFirst.x + 70f && enlargedStart.y < enlargedFirst.y - 30f
+        )
+
+        // 2. Shrink by 0.5x -> dimensions halve and stitch count drops realistically while start stays top-right
+        vm.resizeDesignOrSelection(scaleX = 0.5f, scaleY = 0.5f, wholeDesign = true, centerAtOrigin = true)
+        val shrinkDeadline = System.currentTimeMillis() + 4_000L
+        while (vm.uiState.value.activeDoc.bounds.height > 550f && System.currentTimeMillis() < shrinkDeadline) {
+            ShadowLooper.shadowMainLooper().idle()
+            Thread.sleep(20)
+        }
+        ShadowLooper.shadowMainLooper().idle()
+
+        val shrunk = vm.uiState.value.activeDoc
+        assertEquals(zoomBeforeResize, vm.uiState.value.zoom, 0.001f)
+        assertTrue("Shrunk height (${shrunk.bounds.height}) should be roughly half of enlarged (${enlarged.bounds.height})", shrunk.bounds.height < 500f)
+        assertTrue("Shrunk stitch count (${shrunk.totalStitches}) must be much less than enlarged (${enlarged.totalStitches})", shrunk.totalStitches < enlarged.totalStitches - 100)
+        val shrunkFirst = shrunk.currentFirstStitch!!
+        val shrunkStart = shrunk.effectiveStartPoint!!
+        assertTrue(
+            "Top-right start origin must remain top-right after shrink ($shrunkStart vs $shrunkFirst)",
+            shrunkStart.x > shrunkFirst.x + 30f && shrunkStart.y < shrunkFirst.y - 10f
+        )
+    }
+
+    @Test
+    fun rawFillScalingAddsAndRemovesRealRowsAndStitchesWhilePreservingTraversalOrder() {
+        val fillStitches = mutableListOf<StitchPoint>()
+        for (row in 0 until 20) {
+            val y = -10f + row * 0.55f
+            val xs = if (row % 2 == 0) (-15..15 step 2) else (15 downTo -15 step 2)
+            for (x in xs) {
+                fillStitches.add(StitchPoint(x.toFloat(), y, StitchKind.NORMAL, 0))
+            }
+        }
+        val obj = EmbroideryObject(
+            id = "raw_tatami_scale",
+            name = "Raw Tatami",
+            toolLabel = "DST",
+            colorIndex = 0,
+            geometry = ObjectGeometry.RawStitchBlock(fillStitches.map { PointMm(it.x, it.y) }),
+            params = StitchParams(stitchType = StitchType.RUN),
+            entryPoint = PointMm(fillStitches.first().x, fillStitches.first().y),
+            exitPoint = PointMm(fillStitches.last().x, fillStitches.last().y),
+            cachedStitches = fillStitches
+        )
+
+        val scaledUp = StitchEngine.scaleObjectWithDensity(obj, sx = 1.4f, sy = 1.6f, pivot = PointMm(0f, 0f))
+        assertTrue("Scaling up 1.4x1.6 must add real stitches (${scaledUp.stitchCount} vs ${obj.stitchCount})", scaledUp.stitchCount > (obj.stitchCount * 1.25f).toInt())
+        assertTrue("Start point must remain at top edge after scaling up", scaledUp.cachedStitches.first().y < scaledUp.cachedStitches.last().y)
+
+        val scaledDown = StitchEngine.scaleObjectWithDensity(obj, sx = 0.5f, sy = 0.5f, pivot = PointMm(0f, 0f))
+        assertTrue("Scaling down 0.5x0.5 must reduce stitches (${scaledDown.stitchCount} vs ${obj.stitchCount})", scaledDown.stitchCount < (obj.stitchCount * 0.85f).toInt())
+        assertTrue("Start point must remain at top edge after scaling down", scaledDown.cachedStitches.first().y < scaledDown.cachedStitches.last().y)
+    }
 }
+
 

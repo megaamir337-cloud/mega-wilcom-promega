@@ -5,6 +5,7 @@ import com.example.model.StitchKind
 import com.example.model.StitchPoint
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -228,12 +229,25 @@ object DstCodec {
         val stitches: List<PointMm>
     )
 
+    data class DstDecodedDesign(
+        val parts: List<DstDecodedPart>,
+        val firstNormalStitch: PointMm? = null,
+        val lastNormalStitch: PointMm? = null,
+        val finalPoint: PointMm = PointMm(0f, 0f),
+        val hadInitialJump: Boolean = false,
+        val hadTrailingJump: Boolean = false
+    )
+
+    fun decodeDstParts(bytes: ByteArray, jumpSplitThresholdMm: Float = 4.5f): List<DstDecodedPart> {
+        return decodeDstPartsWithOrigins(bytes, jumpSplitThresholdMm).parts
+    }
+
     /**
      * Decodes a DST file into separate jump-delimited sub-parts grouped by color stop,
-     * allowing users to select, move, or delete individual motifs inside a single color layer.
+     * while preserving exact machine origin (0,0) lead-in jump and trailing stop point metadata.
      */
-    fun decodeDstParts(bytes: ByteArray, jumpSplitThresholdMm: Float = 4.5f): List<DstDecodedPart> {
-        if (bytes.size <= 512) return emptyList()
+    fun decodeDstPartsWithOrigins(bytes: ByteArray, jumpSplitThresholdMm: Float = 4.5f): DstDecodedDesign {
+        if (bytes.size <= 512) return DstDecodedDesign(emptyList())
         val parts = mutableListOf<DstDecodedPart>()
         var currentStitches = mutableListOf<PointMm>()
         var colorIndex = 0
@@ -242,6 +256,10 @@ object DstCodec {
         var inJumpChain = false
         var jumpStartX = 0f
         var jumpStartY = 0f
+        var firstNormal: PointMm? = null
+        var lastNormal: PointMm? = null
+        var hadInitialJump = false
+        var hadTrailingJump = false
 
         var i = 512
         while (i + 2 < bytes.size) {
@@ -290,6 +308,11 @@ object DstCodec {
             val nextY = y - dy / 10f
 
             if (isJump) {
+                if (firstNormal == null && (dx != 0 || dy != 0)) {
+                    hadInitialJump = true
+                } else if (lastNormal != null && (dx != 0 || dy != 0)) {
+                    hadTrailingJump = true
+                }
                 if (!inJumpChain) {
                     inJumpChain = true
                     jumpStartX = x
@@ -299,7 +322,7 @@ object DstCodec {
                 y = nextY
             } else {
                 if (inJumpChain) {
-                    val jumpDist = kotlin.math.hypot(x - jumpStartX, y - jumpStartY)
+                    val jumpDist = hypot(x - jumpStartX, y - jumpStartY)
                     if (jumpDist >= jumpSplitThresholdMm && currentStitches.isNotEmpty()) {
                         parts.add(DstDecodedPart(colorIndex, currentStitches))
                         currentStitches = mutableListOf()
@@ -308,13 +331,26 @@ object DstCodec {
                 }
                 x = nextX
                 y = nextY
-                currentStitches.add(PointMm(x, y))
+                val pt = PointMm(x, y)
+                if (firstNormal == null) {
+                    firstNormal = pt
+                }
+                lastNormal = pt
+                hadTrailingJump = false
+                currentStitches.add(pt)
             }
         }
         if (currentStitches.isNotEmpty()) {
             parts.add(DstDecodedPart(colorIndex, currentStitches))
         }
-        return parts
+        return DstDecodedDesign(
+            parts = parts,
+            firstNormalStitch = firstNormal,
+            lastNormalStitch = lastNormal,
+            finalPoint = PointMm(x, y),
+            hadInitialJump = hadInitialJump,
+            hadTrailingJump = hadTrailingJump
+        )
     }
 
     fun encodeExp(stitches: List<StitchPoint>, startAtFirstPoint: Boolean = false): ByteArray {
@@ -523,12 +559,16 @@ object DstCodec {
         return out.toByteArray()
     }
 
+    fun decodeDsbParts(bytes: ByteArray, jumpSplitThresholdMm: Float = 4.5f): List<DstDecodedPart> {
+        return decodeDsbPartsWithOrigins(bytes, jumpSplitThresholdMm).parts
+    }
+
     /**
      * Decodes a Barudan (.DSB) file (with or without a 512-byte ASCII header) into color-grouped,
-     * jump-separated parts preserving full stitch fidelity.
+     * jump-separated parts preserving full stitch fidelity and original machine origin metadata.
      */
-    fun decodeDsbParts(bytes: ByteArray, jumpSplitThresholdMm: Float = 4.5f): List<DstDecodedPart> {
-        if (bytes.size < 6) return emptyList()
+    fun decodeDsbPartsWithOrigins(bytes: ByteArray, jumpSplitThresholdMm: Float = 4.5f): DstDecodedDesign {
+        if (bytes.size < 6) return DstDecodedDesign(emptyList())
         val hasHeader512 = bytes.size > 512 && (
             (bytes[0] == 'L'.code.toByte() && bytes[1] == 'A'.code.toByte()) ||
                 (bytes[512].toInt() and 0x80) != 0
@@ -543,6 +583,10 @@ object DstCodec {
         var inJumpChain = false
         var jumpStartX = 0f
         var jumpStartY = 0f
+        var firstNormal: PointMm? = null
+        var lastNormal: PointMm? = null
+        var hadInitialJump = false
+        var hadTrailingJump = false
 
         var i = startOffset
         while (i + 2 < bytes.size) {
@@ -575,6 +619,11 @@ object DstCodec {
                 }
                 cmd == 1 || cmd == 6 || cmd == 7 || cmd == 8 -> {
                     // JUMP / TRIM / STOP
+                    if (firstNormal == null && (dxSigned != 0 || dySigned != 0)) {
+                        hadInitialJump = true
+                    } else if (lastNormal != null && (dxSigned != 0 || dySigned != 0)) {
+                        hadTrailingJump = true
+                    }
                     if (!inJumpChain) {
                         inJumpChain = true
                         jumpStartX = x
@@ -586,7 +635,7 @@ object DstCodec {
                 else -> {
                     // NORMAL Stitch (cmd == 0)
                     if (inJumpChain) {
-                        val jumpDist = kotlin.math.hypot(x - jumpStartX, y - jumpStartY)
+                        val jumpDist = hypot(x - jumpStartX, y - jumpStartY)
                         if (jumpDist >= jumpSplitThresholdMm && currentStitches.isNotEmpty()) {
                             parts.add(DstDecodedPart(colorIndex, currentStitches))
                             currentStitches = mutableListOf()
@@ -595,14 +644,27 @@ object DstCodec {
                     }
                     x = nextX
                     y = nextY
-                    currentStitches.add(PointMm(x, y))
+                    val pt = PointMm(x, y)
+                    if (firstNormal == null) {
+                        firstNormal = pt
+                    }
+                    lastNormal = pt
+                    hadTrailingJump = false
+                    currentStitches.add(pt)
                 }
             }
         }
         if (currentStitches.isNotEmpty()) {
             parts.add(DstDecodedPart(colorIndex, currentStitches))
         }
-        return parts
+        return DstDecodedDesign(
+            parts = parts,
+            firstNormalStitch = firstNormal,
+            lastNormalStitch = lastNormal,
+            finalPoint = PointMm(x, y),
+            hadInitialJump = hadInitialJump,
+            hadTrailingJump = hadTrailingJump
+        )
     }
 
     /**
@@ -674,7 +736,11 @@ object DstCodec {
 
     sealed class EmpDecodeResult {
         data class ParametricJson(val json: String) : EmpDecodeResult()
-        data class MachineParts(val parts: List<DstDecodedPart>, val sourceKind: String) : EmpDecodeResult()
+        data class MachineParts(
+            val parts: List<DstDecodedPart>,
+            val sourceKind: String,
+            val decodedDesign: DstDecodedDesign? = null
+        ) : EmpDecodeResult()
     }
 
     /**
@@ -693,8 +759,10 @@ object DstCodec {
                 return EmpDecodeResult.ParametricJson(String(bytes, jsonStart, jsonLen, Charsets.UTF_8))
             }
             if (dstLen > 512 && dstStart + dstLen <= bytes.size) {
-                val parts = decodeDstParts(bytes.copyOfRange(dstStart, dstStart + dstLen))
-                if (parts.isNotEmpty()) return EmpDecodeResult.MachineParts(parts, "EMP")
+                val decoded = decodeDstPartsWithOrigins(bytes.copyOfRange(dstStart, dstStart + dstLen))
+                if (decoded.parts.isNotEmpty()) {
+                    return EmpDecodeResult.MachineParts(decoded.parts, "EMP", decoded)
+                }
             }
         }
 
@@ -707,26 +775,26 @@ object DstCodec {
         // Standard 512-byte LA: header (either DSB or DST)
         if (bytes.size > 515 && bytes[0] == 'L'.code.toByte() && bytes[1] == 'A'.code.toByte() && bytes[2] == ':'.code.toByte()) {
             return if (looksLikeDsbBody(bytes, 512)) {
-                val parts = decodeDsbParts(bytes)
-                if (parts.isNotEmpty()) EmpDecodeResult.MachineParts(parts, "DSB") else null
+                val decoded = decodeDsbPartsWithOrigins(bytes)
+                if (decoded.parts.isNotEmpty()) EmpDecodeResult.MachineParts(decoded.parts, "DSB", decoded) else null
             } else {
-                val parts = decodeDstParts(bytes)
-                if (parts.isNotEmpty()) EmpDecodeResult.MachineParts(parts, "DST") else null
+                val decoded = decodeDstPartsWithOrigins(bytes)
+                if (decoded.parts.isNotEmpty()) EmpDecodeResult.MachineParts(decoded.parts, "DST", decoded) else null
             }
         }
 
         // Raw Barudan DSB stream without header
         if (looksLikeDsbBody(bytes, 0)) {
-            val parts = decodeDsbParts(bytes)
-            if (parts.isNotEmpty()) return EmpDecodeResult.MachineParts(parts, "DSB")
+            val decoded = decodeDsbPartsWithOrigins(bytes)
+            if (decoded.parts.isNotEmpty()) return EmpDecodeResult.MachineParts(decoded.parts, "DSB", decoded)
         }
 
         // Embedded LA: machine header inside binary container
         for (i in 0 until (bytes.size - 520)) {
             if (bytes[i] == 'L'.code.toByte() && bytes[i + 1] == 'A'.code.toByte() && bytes[i + 2] == ':'.code.toByte()) {
                 val slice = bytes.copyOfRange(i, bytes.size)
-                val parts = if (looksLikeDsbBody(slice, 512)) decodeDsbParts(slice) else decodeDstParts(slice)
-                if (parts.isNotEmpty()) return EmpDecodeResult.MachineParts(parts, "EMP")
+                val decoded = if (looksLikeDsbBody(slice, 512)) decodeDsbPartsWithOrigins(slice) else decodeDstPartsWithOrigins(slice)
+                if (decoded.parts.isNotEmpty()) return EmpDecodeResult.MachineParts(decoded.parts, "EMP", decoded)
             }
         }
         return null

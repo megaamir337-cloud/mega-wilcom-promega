@@ -503,7 +503,9 @@ fun WilcomStudioScreen(
                             onBeginScaleDrag = { viewModel.beginScaleDragSession() },
                             onScaleDragPreview = { sx, sy, piv -> viewModel.updateScaleDragPreview(sx, sy, piv) },
                             onCommitScaleDrag = { sx, sy, piv -> viewModel.commitScaleDragSession(sx, sy, piv) },
-                            onCancelScaleDrag = { viewModel.cancelScaleDragSession() }
+                            onCancelScaleDrag = { viewModel.cancelScaleDragSession() },
+                            onSelectAll = { viewModel.selectAll() },
+                            onOpenResizeDialog = { showResizeDialog = true }
                         )
 
                         // On compact portrait screens, dockers slide over right edge
@@ -545,6 +547,9 @@ fun WilcomStudioScreen(
                                         state = state,
                                         onUpdateParams = { viewModel.updateSelectedStitchParams(it) },
                                         onUpdateExactSize = { w, h, cx, cy -> viewModel.updateSelectedExactSize(w, h, cx, cy) },
+                                        onResizeWholeDesign = { sx, sy ->
+                                            viewModel.resizeDesignOrSelection(sx, sy, wholeDesign = true, centerAtOrigin = true)
+                                        },
                                         onMirrorH = { viewModel.mirrorSelected(true) },
                                         onMirrorV = { viewModel.mirrorSelected(false) },
                                         onRotate90 = { viewModel.rotateSelected(90f) },
@@ -553,6 +558,7 @@ fun WilcomStudioScreen(
                                             thinPreselectedColorIndex = null
                                             showThinDensityDialog = true
                                         },
+                                        onOpenResizeDialog = { showResizeDialog = true },
                                         onReversePath = { viewModel.reverseSelectedPath() },
                                         onMoveToStart = { viewModel.moveObjectToDesignStart() },
                                         onMoveToEnd = { viewModel.moveObjectToDesignEnd() },
@@ -598,6 +604,9 @@ fun WilcomStudioScreen(
                                 state = state,
                                 onUpdateParams = { viewModel.updateSelectedStitchParams(it) },
                                 onUpdateExactSize = { w, h, cx, cy -> viewModel.updateSelectedExactSize(w, h, cx, cy) },
+                                onResizeWholeDesign = { sx, sy ->
+                                    viewModel.resizeDesignOrSelection(sx, sy, wholeDesign = true, centerAtOrigin = true)
+                                },
                                 onMirrorH = { viewModel.mirrorSelected(true) },
                                 onMirrorV = { viewModel.mirrorSelected(false) },
                                 onRotate90 = { viewModel.rotateSelected(90f) },
@@ -606,6 +615,7 @@ fun WilcomStudioScreen(
                                     thinPreselectedColorIndex = null
                                     showThinDensityDialog = true
                                 },
+                                onOpenResizeDialog = { showResizeDialog = true },
                                 onReversePath = { viewModel.reverseSelectedPath() },
                                 onMoveToStart = { viewModel.moveObjectToDesignStart() },
                                 onMoveToEnd = { viewModel.moveObjectToDesignEnd() },
@@ -737,10 +747,13 @@ fun WilcomStudioScreen(
         val selBounds = if (selectedObjs.isNotEmpty()) {
             StitchEngine.boundsOfObjects(selectedObjs).takeIf { it.width > 0f || it.height > 0f }
         } else null
+        val selStitches = selectedObjs.sumOf { it.stitchCount }
         ResizeDesignDialog(
             doc = state.activeDoc,
             hasSelection = selectedObjs.isNotEmpty(),
             selectedBounds = selBounds,
+            selectedStitchesCount = selStitches,
+            preferWholeDesign = selectedObjs.isEmpty() || selectedObjs.size >= state.activeDoc.objects.size || state.activeTool != ToolMode.SELECT_PART,
             arabicUi = state.arabicUi,
             onConfirm = { sx, sy, wholeDesign, centerAtOrigin ->
                 viewModel.resizeDesignOrSelection(sx, sy, wholeDesign, centerAtOrigin)

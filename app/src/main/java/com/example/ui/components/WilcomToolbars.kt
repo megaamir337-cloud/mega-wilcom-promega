@@ -587,6 +587,12 @@ fun StandardAndViewToolbar(
             tag = "toolbar_edit_lock",
             onClick = onToggleEditLock
         )
+        ToolbarChipBtn(
+            label = if (ar) "تغيير الحجم" else "Resize",
+            active = false,
+            tag = "toolbar_resize_design",
+            onClick = onShowResizeDialog
+        )
         ToolbarDivider()
         ToolbarChipBtn(
             label = if (ar) "عرض ثلاثي 3D" else "TrueView",
@@ -672,12 +678,6 @@ fun StandardAndViewToolbar(
             active = false,
             tag = "toolbar_break_parts",
             onClick = onBreakApartParts
-        )
-        ToolbarChipBtn(
-            label = if (ar) "تغيير الحجم" else "Resize",
-            active = false,
-            tag = "toolbar_resize_design",
-            onClick = onShowResizeDialog
         )
         ToolbarChipBtn(
             label = if (ar) "إدارة الألوان" else "Colors",

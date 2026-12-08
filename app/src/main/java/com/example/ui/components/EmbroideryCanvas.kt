@@ -3,9 +3,14 @@ package com.example.ui.components
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,12 +33,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,7 +76,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextMeasurer
@@ -85,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import com.example.engine.StitchEngine
 import com.example.engine.ThreadCatalog
 import com.example.model.CanvasFabric
+import com.example.model.DesignDocument
 import com.example.model.EmbroideryObject
 import com.example.model.HoopSpec
 import com.example.model.ObjectGeometry
@@ -97,6 +107,7 @@ import com.example.model.StitchType
 import com.example.model.ToolMode
 import com.example.selection.DesignAutoInnerSelection
 import com.example.ui.WilcomUiState
+import com.example.util.LocaleNumberUtils
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioAngleOrange
@@ -129,6 +140,14 @@ private enum class DragMode {
     SELECT_STRUCTURE_BOX,
     DRAW_MANUAL_CONTOUR,
     MEASURE
+}
+
+private enum class ScaleHandle {
+    NONE,
+    TL, TC, TR,
+    MR,
+    BR, BM, BL,
+    ML
 }
 
 private data class StitchRenderPaths(
@@ -326,6 +345,8 @@ fun EmbroideryCanvasViewport(
     onScaleDragPreview: (Float, Float, PointMm) -> Unit = onScaleSelected,
     onCommitScaleDrag: (Float, Float, PointMm) -> Unit = { _, _, _ -> },
     onCancelScaleDrag: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onOpenResizeDialog: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val doc = state.activeDoc
@@ -419,8 +440,24 @@ fun EmbroideryCanvasViewport(
     var scaleStartPivot by remember { mutableStateOf(PointMm(0f, 0f)) }
     var scaleStartWidth by remember { mutableFloatStateOf(10f) }
     var scaleStartHeight by remember { mutableFloatStateOf(10f) }
+    var scaleStartBounds by remember { mutableStateOf(RectMm(0f, 0f, 10f, 10f)) }
+    var activeScaleHandle by remember { mutableStateOf(ScaleHandle.NONE) }
     var scaleLastSx by remember { mutableFloatStateOf(1f) }
     var scaleLastSy by remember { mutableFloatStateOf(1f) }
+    var liveScaleActive by remember { mutableStateOf(false) }
+    var liveScaleBaselineDoc by remember { mutableStateOf<DesignDocument?>(null) }
+    var liveScaleTargetIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(doc) {
+        if (liveScaleActive && liveScaleBaselineDoc != null && doc !== liveScaleBaselineDoc) {
+            liveScaleActive = false
+            liveScaleBaselineDoc = null
+            liveScaleTargetIds = emptySet()
+            activeScaleHandle = ScaleHandle.NONE
+            scaleLastSx = 1f
+            scaleLastSy = 1f
+        }
+    }
 
     val colorMap = remember(doc.palette) {
         doc.palette.associate { it.index to Color(it.argb) }
@@ -517,21 +554,23 @@ fun EmbroideryCanvasViewport(
                             val base = (min(newSize.width, newSize.height).toFloat() / 165f).coerceIn(1.8f, 6.5f)
                             onViewportMeasured(newSize.width.toFloat(), newSize.height.toFloat(), base)
                         }
-                        // Two-finger focal-point pinch zoom & pan (or 1-finger smooth pan in PAN / Edit-Lock mode)
+                        // Two-finger focal-point pinch zoom & pan (or 1-finger pan in PAN / Edit-Lock mode)
+                        // Leaves 1-finger gestures UNCONSUMED in SELECT/DRAW/RESHAPE so handles & tools work reliably.
                         .pointerInput(Unit) {
-                            detectTransformGestures { centroid, pan, zoomChange, _ ->
-                                val s = latestState
-                                val oldZoom = latestLiveZoom
-                                val oldPan = latestLivePanMm
-                                val sz = latestCanvasSize
-                                val base = latestBasePxPerMm
-                                if (!oldZoom.isFinite() || !base.isFinite() || base <= 0.01f || sz.width <= 0 || sz.height <= 0) {
-                                    return@detectTransformGestures
-                                }
-                                val oldScale = (base * oldZoom).coerceAtLeast(0.05f)
-                                val isPinch = abs(zoomChange - 1f) > 0.002f
-                                val isPanTool = s.editLocked || (s.activeTool == ToolMode.PAN_MEASURE && !panToolMeasureMode)
-                                if (isPinch || isPanTool) {
+                            detectSmartZoomPan(
+                                canSingleFingerPan = {
+                                    val s = latestState
+                                    s.editLocked || (s.activeTool == ToolMode.PAN_MEASURE && !panToolMeasureMode)
+                                },
+                                onTransform = { centroid, pan, zoomChange ->
+                                    val oldZoom = latestLiveZoom
+                                    val oldPan = latestLivePanMm
+                                    val sz = latestCanvasSize
+                                    val base = latestBasePxPerMm
+                                    if (!oldZoom.isFinite() || !base.isFinite() || base <= 0.01f || sz.width <= 0 || sz.height <= 0) {
+                                        return@detectSmartZoomPan
+                                    }
+                                    val oldScale = (base * oldZoom).coerceAtLeast(0.05f)
                                     val safeZoomFactor = if (zoomChange.isFinite() && zoomChange > 0f) zoomChange else 1f
                                     val newZoom = (oldZoom * safeZoomFactor).coerceIn(0.05f, 20.0f)
                                     val newScale = (base * newZoom).coerceAtLeast(0.05f)
@@ -549,7 +588,7 @@ fun EmbroideryCanvasViewport(
                                         livePanMm = PointMm(newPanX, newPanY)
                                     }
                                 }
-                            }
+                            )
                         }
                         .pointerInput(Unit) {
                             detectTapGestures(
@@ -744,21 +783,54 @@ fun EmbroideryCanvasViewport(
                                             if (sel != null && !sel.locked) {
                                                 val selObjs = curDoc.objects.filter { it.id in s.selectedObjectIds && !it.locked }
                                                 val b = if (selObjs.isNotEmpty()) StitchEngine.boundsOfObjects(selObjs) else StitchEngine.boundsOfObject(sel)
-                                                val handleTol = (22f / scale).coerceAtLeast(4.5f)
-                                                val rotHandle = PointMm(b.centerX, b.top - (26f / scale).coerceAtLeast(6f))
-                                                val brHandle = PointMm(b.right, b.bottom)
+                                                val tlPx = mmToPx(PointMm(b.left, b.top))
+                                                val brPx = mmToPx(PointMm(b.right, b.bottom))
+                                                val boxMinPx = min(abs(brPx.x - tlPx.x), abs(brPx.y - tlPx.y))
+                                                val handlePxTol = if (boxMinPx < 76f) 30f else 54f
+                                                val rotPx = Offset((tlPx.x + brPx.x) * 0.5f, tlPx.y - 26f)
+                                                val candidateHandles = listOf(
+                                                    ScaleHandle.TL to PointMm(b.left, b.top),
+                                                    ScaleHandle.TC to PointMm(b.centerX, b.top),
+                                                    ScaleHandle.TR to PointMm(b.right, b.top),
+                                                    ScaleHandle.MR to PointMm(b.right, b.centerY),
+                                                    ScaleHandle.BR to PointMm(b.right, b.bottom),
+                                                    ScaleHandle.BM to PointMm(b.centerX, b.bottom),
+                                                    ScaleHandle.BL to PointMm(b.left, b.bottom),
+                                                    ScaleHandle.ML to PointMm(b.left, b.centerY)
+                                                )
+                                                val nearestScale = candidateHandles
+                                                    .map { (h, ptMm) ->
+                                                        val hpPx = mmToPx(ptMm)
+                                                        h to hypot(startOffset.x - hpPx.x, startOffset.y - hpPx.y)
+                                                    }
+                                                    .minByOrNull { it.second }
                                                 when {
-                                                    hypot(mm.x - rotHandle.x, mm.y - rotHandle.y) <= handleTol -> {
+                                                    hypot(startOffset.x - rotPx.x, startOffset.y - rotPx.y) <= handlePxTol -> {
                                                         dragMode = DragMode.ROTATE
                                                         lastRotateAngle = atan2(mm.y - b.centerY, mm.x - b.centerX) * 180f / PI.toFloat()
                                                         onCommitDragUndo()
                                                     }
-                                                    hypot(mm.x - brHandle.x, mm.y - brHandle.y) <= handleTol -> {
-                                                        scaleStartPivot = PointMm(b.left, b.top)
+                                                    nearestScale != null && nearestScale.second <= handlePxTol -> {
+                                                        activeScaleHandle = nearestScale.first
+                                                        scaleStartBounds = b
+                                                        scaleStartPivot = when (nearestScale.first) {
+                                                            ScaleHandle.BR -> PointMm(b.left, b.top)
+                                                            ScaleHandle.TL -> PointMm(b.right, b.bottom)
+                                                            ScaleHandle.TR -> PointMm(b.left, b.bottom)
+                                                            ScaleHandle.BL -> PointMm(b.right, b.top)
+                                                            ScaleHandle.TC -> PointMm(b.centerX, b.bottom)
+                                                            ScaleHandle.BM -> PointMm(b.centerX, b.top)
+                                                            ScaleHandle.ML -> PointMm(b.right, b.centerY)
+                                                            ScaleHandle.MR -> PointMm(b.left, b.centerY)
+                                                            ScaleHandle.NONE -> PointMm(b.left, b.top)
+                                                        }
                                                         scaleStartWidth = b.width.coerceAtLeast(1f)
                                                         scaleStartHeight = b.height.coerceAtLeast(1f)
                                                         scaleLastSx = 1f
                                                         scaleLastSy = 1f
+                                                        liveScaleBaselineDoc = curDoc
+                                                        liveScaleTargetIds = selObjs.ifEmpty { listOf(sel) }.mapTo(HashSet()) { it.id }
+                                                        liveScaleActive = true
                                                         dragMode = DragMode.SCALE_BR
                                                         onBeginScaleDrag()
                                                     }
@@ -812,13 +884,22 @@ fun EmbroideryCanvasViewport(
                                     when (dragMode) {
                                         DragMode.MOVE -> onTranslateSelected(dx, dy)
                                         DragMode.SCALE_BR -> {
-                                            val curW = (mm.x - scaleStartPivot.x).coerceAtLeast(4f)
-                                            val curH = (mm.y - scaleStartPivot.y).coerceAtLeast(4f)
-                                            val sx = (curW / scaleStartWidth).coerceIn(0.15f, 6.0f)
-                                            val sy = (curH / scaleStartHeight).coerceIn(0.15f, 6.0f)
+                                            val sb = scaleStartBounds
+                                            val (rawSx, rawSy) = when (activeScaleHandle) {
+                                                ScaleHandle.BR -> ((mm.x - sb.left).coerceAtLeast(2f) / scaleStartWidth) to ((mm.y - sb.top).coerceAtLeast(2f) / scaleStartHeight)
+                                                ScaleHandle.TL -> ((sb.right - mm.x).coerceAtLeast(2f) / scaleStartWidth) to ((sb.bottom - mm.y).coerceAtLeast(2f) / scaleStartHeight)
+                                                ScaleHandle.TR -> ((mm.x - sb.left).coerceAtLeast(2f) / scaleStartWidth) to ((sb.bottom - mm.y).coerceAtLeast(2f) / scaleStartHeight)
+                                                ScaleHandle.BL -> ((sb.right - mm.x).coerceAtLeast(2f) / scaleStartWidth) to ((mm.y - sb.top).coerceAtLeast(2f) / scaleStartHeight)
+                                                ScaleHandle.TC -> 1f to ((sb.bottom - mm.y).coerceAtLeast(2f) / scaleStartHeight)
+                                                ScaleHandle.BM -> 1f to ((mm.y - sb.top).coerceAtLeast(2f) / scaleStartHeight)
+                                                ScaleHandle.ML -> ((sb.right - mm.x).coerceAtLeast(2f) / scaleStartWidth) to 1f
+                                                ScaleHandle.MR -> ((mm.x - sb.left).coerceAtLeast(2f) / scaleStartWidth) to 1f
+                                                ScaleHandle.NONE -> ((mm.x - scaleStartPivot.x).coerceAtLeast(2f) / scaleStartWidth) to ((mm.y - scaleStartPivot.y).coerceAtLeast(2f) / scaleStartHeight)
+                                            }
+                                            val sx = rawSx.coerceIn(0.08f, 12.0f)
+                                            val sy = rawSy.coerceIn(0.08f, 12.0f)
                                             scaleLastSx = sx
                                             scaleLastSy = sy
-                                            onScaleDragPreview(sx, sy, scaleStartPivot)
                                         }
                                         DragMode.ROTATE -> {
                                             val selObjs = s.activeDoc.objects.filter { it.id in s.selectedObjectIds && !it.locked }
@@ -913,13 +994,29 @@ fun EmbroideryCanvasViewport(
                                             onFinishManualContour(pts, true)
                                         }
                                     } else if (dragMode == DragMode.SCALE_BR) {
-                                        onCommitScaleDrag(scaleLastSx, scaleLastSy, scaleStartPivot)
+                                        if (abs(scaleLastSx - 1f) < 0.004f && abs(scaleLastSy - 1f) < 0.004f) {
+                                            onCancelScaleDrag()
+                                            liveScaleActive = false
+                                            liveScaleBaselineDoc = null
+                                            liveScaleTargetIds = emptySet()
+                                            scaleLastSx = 1f
+                                            scaleLastSy = 1f
+                                        } else {
+                                            onCommitScaleDrag(scaleLastSx, scaleLastSy, scaleStartPivot)
+                                        }
+                                        activeScaleHandle = ScaleHandle.NONE
                                     }
                                     dragMode = DragMode.NONE
                                 },
                                 onDragCancel = {
                                     if (dragMode == DragMode.SCALE_BR) {
                                         onCancelScaleDrag()
+                                        liveScaleActive = false
+                                        liveScaleBaselineDoc = null
+                                        liveScaleTargetIds = emptySet()
+                                        scaleLastSx = 1f
+                                        scaleLastSy = 1f
+                                        activeScaleHandle = ScaleHandle.NONE
                                     }
                                     primitiveStartMm = null
                                     primitiveEndMm = null
@@ -1011,26 +1108,57 @@ fun EmbroideryCanvasViewport(
                             if (!obj.visible) continue
                             seqCounter++
                             val threadColor = colorMap[obj.colorIndex] ?: Color(0xFF1D4ED8)
-                            drawEmbroideryObjectCached(
-                                obj = obj,
-                                paths = cachedPaths[obj.id],
-                                color = threadColor,
-                                trueView = effectiveTrueView,
-                                fastGesture = isFastCanvasAction,
-                                fabricIsDark = fabricIsDark,
-                                showNeedlePoints = effectiveNeedlePoints,
-                                showConnectors = effectiveConnectors,
-                                showOutlines = effectiveOutlines,
-                                zoomClarity = zoomClarity,
-                                liveZoom = liveZoom,
-                                showDirectionArrows = showDirectionArrows,
-                                objectOrderNumber = if (showSeqBadges) seqCounter else null,
-                                textMeasurer = textMeasurer,
-                                pxPerMm = pxPerMm,
-                                originX = cx,
-                                originY = cy,
-                                mmToPx = ::mmToPx
-                            )
+                            val isLiveScaled = liveScaleActive && obj.id in liveScaleTargetIds
+                            if (isLiveScaled) {
+                                val pvPx = mmToPx(scaleStartPivot)
+                                withTransform({
+                                    scale(scaleX = scaleLastSx, scaleY = scaleLastSy, pivot = pvPx)
+                                }) {
+                                    drawEmbroideryObjectCached(
+                                        obj = obj,
+                                        paths = cachedPaths[obj.id],
+                                        color = threadColor,
+                                        trueView = effectiveTrueView,
+                                        fastGesture = true,
+                                        bypassScreenClipping = true,
+                                        fabricIsDark = fabricIsDark,
+                                        showNeedlePoints = false,
+                                        showConnectors = effectiveConnectors,
+                                        showOutlines = effectiveOutlines,
+                                        zoomClarity = zoomClarity,
+                                        liveZoom = liveZoom,
+                                        showDirectionArrows = false,
+                                        objectOrderNumber = null,
+                                        textMeasurer = textMeasurer,
+                                        pxPerMm = pxPerMm,
+                                        originX = cx,
+                                        originY = cy,
+                                        mmToPx = ::mmToPx
+                                    )
+                                }
+                            } else {
+                                drawEmbroideryObjectCached(
+                                    obj = obj,
+                                    paths = cachedPaths[obj.id],
+                                    color = threadColor,
+                                    trueView = effectiveTrueView,
+                                    fastGesture = isFastCanvasAction,
+                                    bypassScreenClipping = false,
+                                    fabricIsDark = fabricIsDark,
+                                    showNeedlePoints = effectiveNeedlePoints,
+                                    showConnectors = effectiveConnectors,
+                                    showOutlines = effectiveOutlines,
+                                    zoomClarity = zoomClarity,
+                                    liveZoom = liveZoom,
+                                    showDirectionArrows = showDirectionArrows,
+                                    objectOrderNumber = if (showSeqBadges) seqCounter else null,
+                                    textMeasurer = textMeasurer,
+                                    pxPerMm = pxPerMm,
+                                    originX = cx,
+                                    originY = cy,
+                                    mmToPx = ::mmToPx
+                                )
+                            }
                             if (showTrimMarkers && !isGestureStreaming && trimBadgesDrawn < 100) {
                                 val prevPt = prevVisibleObj?.cachedStitches?.lastOrNull()
                                 val curEntry = obj.cachedStitches.firstOrNull()
@@ -1099,26 +1227,43 @@ fun EmbroideryCanvasViewport(
                     val selectedObjs = doc.objects.filter { it.id in state.selectedObjectIds }
                     val sel = state.selectedObject
                     val activeInner = state.activeInnerSelection
-                    if (sel != null && !state.slowRedraw.active) {
-                        if (state.activeTool == ToolMode.RESHAPE && !state.editLocked) {
-                            drawReshapeOverlay(sel, ::mmToPx, pxPerMm)
-                        } else if (activeInner == null) {
-                            drawSelectionOverlay(
-                                selectedObjs = selectedObjs.ifEmpty { listOf(sel) },
-                                showHandles = !state.editLocked,
-                                mmToPx = ::mmToPx
-                            )
-                        }
-                    }
-
-                    // 5b. Auto Inner Selection (Outer Structure Frame + Tight Edge-Hugging Silhouette Contour)
-                    if (activeInner != null && !state.slowRedraw.active && state.activeTool != ToolMode.RESHAPE) {
+                    if (activeInner != null && !liveScaleActive && !state.slowRedraw.active && state.activeTool != ToolMode.RESHAPE) {
                         drawAutoInnerSelectionOverlay(
                             inner = activeInner,
                             arabicUi = state.arabicUi,
                             mmToPx = ::mmToPx,
                             textMeasurer = textMeasurer
                         )
+                    }
+                    if (sel != null && !state.slowRedraw.active) {
+                        if (state.activeTool == ToolMode.RESHAPE && !state.editLocked) {
+                            drawReshapeOverlay(sel, ::mmToPx, pxPerMm)
+                        } else if (state.activeTool != ToolMode.MANUAL_CONTOUR && state.activeTool != ToolMode.EXTRACT_OUTLINE) {
+                            val activeSelObjs = selectedObjs.ifEmpty { listOf(sel) }
+                            val rawBounds = StitchEngine.boundsOfObjects(activeSelObjs)
+                            val previewBounds = if (liveScaleActive) {
+                                fun sxPt(x: Float) = scaleStartPivot.x + (x - scaleStartPivot.x) * scaleLastSx
+                                fun syPt(y: Float) = scaleStartPivot.y + (y - scaleStartPivot.y) * scaleLastSy
+                                val nx1 = sxPt(scaleStartBounds.left)
+                                val nx2 = sxPt(scaleStartBounds.right)
+                                val ny1 = syPt(scaleStartBounds.top)
+                                val ny2 = syPt(scaleStartBounds.bottom)
+                                RectMm(min(nx1, nx2), min(ny1, ny2), max(nx1, nx2), max(ny1, ny2))
+                            } else {
+                                rawBounds
+                            }
+                            drawSelectionOverlayBounds(
+                                b = previewBounds,
+                                showHandles = !state.editLocked && state.activeTool == ToolMode.SELECT,
+                                drawDashedBox = activeInner == null || liveScaleActive,
+                                scalePreviewPercent = if (liveScaleActive) {
+                                    (scaleLastSx * 100f).roundToInt() to (scaleLastSy * 100f).roundToInt()
+                                } else null,
+                                arabicUi = state.arabicUi,
+                                mmToPx = ::mmToPx,
+                                textMeasurer = textMeasurer
+                            )
+                        }
                     }
 
                     // 5c. Active Manual Contour Tracing Overlay (freehand finger drag OR polygon tap nodes)
@@ -2143,6 +2288,58 @@ fun EmbroideryCanvasViewport(
                             }
                         }
                     }
+                } else if (
+                    state.activeTool == ToolMode.SELECT &&
+                    !state.editLocked &&
+                    !state.slowRedraw.active &&
+                    state.selectedObject == null &&
+                    state.activeInnerSelection == null &&
+                    state.draftPoints.isEmpty() &&
+                    state.draftColumnPairs.isEmpty() &&
+                    doc.objects.isNotEmpty()
+                ) {
+                    val ar = state.arabicUi
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(10.dp)
+                            .testTag("select_quick_resize_floating_bar"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        tonalElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onSelectAll,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("canvas_select_all_handles_btn")
+                            ) {
+                                Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "تحديد الكل للتحجيم" else "Select All Handles", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Button(
+                                onClick = onOpenResizeDialog,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("canvas_open_resize_btn")
+                            ) {
+                                Icon(Icons.Default.AspectRatio, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "تصغير / تكبير الحجم" else "Resize Design", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2387,6 +2584,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
     color: Color,
     trueView: Boolean,
     fastGesture: Boolean,
+    bypassScreenClipping: Boolean = false,
     fabricIsDark: Boolean,
     showNeedlePoints: Boolean,
     showConnectors: Boolean,
@@ -2412,10 +2610,12 @@ private fun DrawScope.drawEmbroideryObjectCached(
     // Object-level viewport frustum culling: skip off-screen objects in O(1)
     val objBounds = paths?.bounds ?: StitchEngine.boundsOfObject(obj)
     val padBoundMm = (12f / pxPerMm).coerceAtLeast(1.5f)
-    if (objBounds.right + padBoundMm < minVisMmX ||
-        objBounds.left - padBoundMm > maxVisMmX ||
-        objBounds.bottom + padBoundMm < minVisMmY ||
-        objBounds.top - padBoundMm > maxVisMmY
+    if (!bypassScreenClipping && (
+            objBounds.right + padBoundMm < minVisMmX ||
+            objBounds.left - padBoundMm > maxVisMmX ||
+            objBounds.bottom + padBoundMm < minVisMmY ||
+            objBounds.top - padBoundMm > maxVisMmY
+        )
     ) {
         return
     }
@@ -2439,7 +2639,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
 
         // When zoomed in deeply or pxPerMm >= 6.5f, build strictly viewport-clipped screen-space Paths
         // so Skia/HWUI never receives unclipped 20,000-vertex scaled paths or sub-pixel DashPathEffects.
-        val useScreenClippedZoom = liveZoom >= 2.0f || pxPerMm >= 6.5f
+        val useScreenClippedZoom = !bypassScreenClipping && (liveZoom >= 2.0f || pxPerMm >= 6.5f)
         if (useScreenClippedZoom || paths == null) {
             val clippedStitchPath = Path()
             val clippedJumps = if (showConnectors) ArrayList<Pair<Offset, Offset>>(64) else null
@@ -3294,25 +3494,27 @@ private fun DrawScope.drawStartEndMarkers(
     }
 }
 
-private fun DrawScope.drawSelectionOverlay(
-    selectedObjs: List<EmbroideryObject>,
+private fun DrawScope.drawSelectionOverlayBounds(
+    b: RectMm,
     showHandles: Boolean,
-    mmToPx: (PointMm) -> Offset
+    drawDashedBox: Boolean = true,
+    scalePreviewPercent: Pair<Int, Int>? = null,
+    arabicUi: Boolean = true,
+    mmToPx: (PointMm) -> Offset,
+    textMeasurer: TextMeasurer? = null
 ) {
-    if (selectedObjs.isEmpty()) return
-    val b = StitchEngine.boundsOfObjects(selectedObjs)
     val tl = mmToPx(PointMm(b.left, b.top))
     val br = mmToPx(PointMm(b.right, b.bottom))
-    val w = br.x - tl.x
-    val h = br.y - tl.y
+    val w = (br.x - tl.x).coerceAtLeast(1f)
+    val h = (br.y - tl.y).coerceAtLeast(1f)
     val boxOutside = br.x < -30f || tl.x > size.width + 30f || br.y < -30f || tl.y > size.height + 30f
     val boxEnclosesScreen = tl.x < -30f && br.x > size.width + 30f && tl.y < -30f && br.y > size.height + 30f
 
-    if (!boxOutside && !boxEnclosesScreen) {
+    if (drawDashedBox && !boxOutside && !boxEnclosesScreen) {
         val strokeStyle = if (w <= 4200f && h <= 4200f) {
-            Stroke(width = 1.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f)))
+            Stroke(width = 1.8f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f)))
         } else {
-            Stroke(width = 1.6f)
+            Stroke(width = 1.8f)
         }
         drawRect(
             color = if (showHandles) StudioCobalt else StudioAmber,
@@ -3322,30 +3524,70 @@ private fun DrawScope.drawSelectionOverlay(
         )
     }
 
+    if (scalePreviewPercent != null && textMeasurer != null) {
+        val wStr = LocaleNumberUtils.formatDecimal(b.width, 1)
+        val hStr = LocaleNumberUtils.formatDecimal(b.height, 1)
+        val label = if (arabicUi) {
+            "$wStr × $hStr مم (${scalePreviewPercent.first}% × ${scalePreviewPercent.second}%)"
+        } else {
+            "$wStr × $hStr mm (${scalePreviewPercent.first}% × ${scalePreviewPercent.second}%)"
+        }
+        val measured = textMeasurer.measure(
+            text = label,
+            style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        )
+        val bw = measured.size.width + 14f
+        val bh = measured.size.height + 8f
+        val left = (tl.x + w * 0.5f - bw * 0.5f).coerceIn(6f, max(6f, size.width - bw - 6f))
+        val top = (tl.y - bh - 12f).coerceIn(6f, max(6f, size.height - bh - 6f))
+        drawRoundRect(
+            color = StudioCobalt.copy(alpha = 0.94f),
+            topLeft = Offset(left, top),
+            size = Size(bw, bh),
+            cornerRadius = CornerRadius(8f, 8f)
+        )
+        drawText(measured, topLeft = Offset(left + 7f, top + 4f))
+    }
+
     if (!showHandles) return
 
-    // 8 Resize Handles
-    val handles = listOf(
+    val corners = listOf(
         tl,
-        Offset(tl.x + w * 0.5f, tl.y),
         Offset(br.x, tl.y),
-        Offset(br.x, tl.y + h * 0.5f),
         br,
-        Offset(tl.x + w * 0.5f, br.y),
-        Offset(tl.x, br.y),
-        Offset(tl.x, tl.y + h * 0.5f)
+        Offset(tl.x, br.y)
     )
-    for (hp in handles) {
+    for (hp in corners) {
         if (hp.x !in -24f..(size.width + 24f) || hp.y !in -24f..(size.height + 24f)) continue
         drawRect(
-            color = Color.Black,
-            topLeft = Offset(hp.x - 5.5f, hp.y - 5.5f),
-            size = Size(11f, 11f)
+            color = Color(0xFF0F172A),
+            topLeft = Offset(hp.x - 6.8f, hp.y - 6.8f),
+            size = Size(13.6f, 13.6f)
         )
         drawRect(
             color = Color.White,
-            topLeft = Offset(hp.x - 4f, hp.y - 4f),
-            size = Size(8f, 8f)
+            topLeft = Offset(hp.x - 5.0f, hp.y - 5.0f),
+            size = Size(10.0f, 10.0f)
+        )
+    }
+
+    val mids = listOf(
+        Offset(tl.x + w * 0.5f, tl.y),
+        Offset(br.x, tl.y + h * 0.5f),
+        Offset(tl.x + w * 0.5f, br.y),
+        Offset(tl.x, tl.y + h * 0.5f)
+    )
+    for (hp in mids) {
+        if (hp.x !in -24f..(size.width + 24f) || hp.y !in -24f..(size.height + 24f)) continue
+        drawRect(
+            color = Color(0xFF0F172A),
+            topLeft = Offset(hp.x - 5.8f, hp.y - 5.8f),
+            size = Size(11.6f, 11.6f)
+        )
+        drawRect(
+            color = StudioCobalt,
+            topLeft = Offset(hp.x - 4.2f, hp.y - 4.2f),
+            size = Size(8.4f, 8.4f)
         )
     }
 
@@ -3356,6 +3598,51 @@ private fun DrawScope.drawSelectionOverlay(
         drawLine(StudioCobalt, topCenter, rotHandle, strokeWidth = 1.6f)
         drawCircle(StudioCobalt, radius = 6.5f, center = rotHandle)
         drawCircle(Color.White, radius = 3.2f, center = rotHandle)
+    }
+}
+
+private suspend fun PointerInputScope.detectSmartZoomPan(
+    canSingleFingerPan: () -> Boolean,
+    onTransform: (centroid: Offset, pan: Offset, zoom: Float) -> Unit
+) {
+    awaitEachGesture {
+        var zoom = 1f
+        var pan = Offset.Zero
+        var pastTouchSlop = false
+        val touchSlop = viewConfiguration.touchSlop
+        awaitFirstDown(requireUnconsumed = false)
+        do {
+            val event = awaitPointerEvent()
+            val pressedCount = event.changes.count { it.pressed }
+            val allowGesture = pressedCount >= 2 || canSingleFingerPan()
+            if (!allowGesture) {
+                continue
+            }
+            val canceled = event.changes.any { it.isConsumed }
+            if (!canceled) {
+                val zoomChange = event.calculateZoom()
+                val panChange = event.calculatePan()
+                if (!pastTouchSlop) {
+                    zoom *= zoomChange
+                    pan += panChange
+                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                    val zoomMotion = abs(1f - zoom) * centroidSize
+                    val panMotion = pan.getDistance()
+                    if (zoomMotion > touchSlop || panMotion > touchSlop || pressedCount >= 2) {
+                        pastTouchSlop = true
+                    }
+                }
+                if (pastTouchSlop) {
+                    val centroid = event.calculateCentroid(useCurrent = false)
+                    if (zoomChange != 1f || panChange != Offset.Zero) {
+                        onTransform(centroid, panChange, zoomChange)
+                    }
+                    event.changes.forEach {
+                        if (it.positionChanged()) it.consume()
+                    }
+                }
+            }
+        } while (event.changes.any { it.pressed })
     }
 }
 
