@@ -534,4 +534,28 @@ class StitchCoreUnitTest {
         )
         assertTrue("Chenille moss lettering should generate dense moss stitches", letteringMoss.stitchCount > letteringChain.stitchCount)
     }
+
+    @Test
+    fun startupDefaultCrestAndFloralProduceFiniteBoundsAndMachineStitches() {
+        val crest = SampleDesigns.createWilcomCrestDesign()
+        assertTrue(crest.totalStitches > 50)
+        assertTrue(crest.bounds.width.isFinite() && crest.bounds.height.isFinite())
+        assertTrue(crest.bounds.centerX.isFinite() && crest.bounds.centerY.isFinite())
+        assertTrue(
+            crest.objects.all { obj ->
+                obj.cachedStitches.all { s -> s.x.isFinite() && s.y.isFinite() }
+            }
+        )
+        val dstBytes = DstCodec.encodeDst(crest.name, crest.buildMachineStitches(), crest.colorStops)
+        assertTrue("DST encoding for startup design must produce valid output", dstBytes.size > 512)
+
+        val floral = SampleDesigns.createFloralMotifTemplate()
+        assertTrue(floral.totalStitches > 50)
+        assertTrue(floral.bounds.width.isFinite() && floral.bounds.height.isFinite())
+        assertTrue(
+            floral.objects.all { obj ->
+                obj.cachedStitches.all { s -> s.x.isFinite() && s.y.isFinite() }
+            }
+        )
+    }
 }

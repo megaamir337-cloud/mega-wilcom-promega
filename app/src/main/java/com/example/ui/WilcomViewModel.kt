@@ -82,8 +82,12 @@ data class DockerVisibility(
     val colorListByColor: Boolean = false
 )
 
+private fun safeDefaultDesignDocument(): DesignDocument =
+    runCatching { SampleDesigns.createWilcomCrestDesign() }
+        .getOrElse { SampleDesigns.createBlankDesign(1) }
+
 data class WilcomUiState(
-    val tabs: List<DesignDocument> = listOf(SampleDesigns.createWilcomCrestDesign()),
+    val tabs: List<DesignDocument> = listOf(safeDefaultDesignDocument()),
     val activeTabIndex: Int = 0,
     val activeTool: ToolMode = ToolMode.SELECT,
     val activeColorIndex: Int = 4,
@@ -117,7 +121,7 @@ data class WilcomUiState(
     val canRedo: Boolean = false
 ) {
     val activeDoc: DesignDocument
-        get() = tabs.getOrElse(activeTabIndex) { tabs.first() }
+        get() = tabs.getOrElse(activeTabIndex) { tabs.firstOrNull() ?: SampleDesigns.createBlankDesign(1) }
 
     val selectedObject: EmbroideryObject?
         get() = activeDoc.objects.firstOrNull { it.id in selectedObjectIds }
@@ -366,7 +370,8 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onViewportMeasured(widthPx: Float, heightPx: Float, basePxPerMm: Float) {
-        if (widthPx <= 0f || heightPx <= 0f || basePxPerMm <= 0f) return
+        if (!widthPx.isFinite() || !heightPx.isFinite() || !basePxPerMm.isFinite()) return
+        if (widthPx <= 1f || heightPx <= 1f || basePxPerMm <= 0.01f) return
         viewportWidthPx = widthPx
         viewportHeightPx = heightPx
         lastBasePxPerMm = basePxPerMm
@@ -422,14 +427,20 @@ class WilcomViewModel(application: Application) : AndroidViewModel(application) 
         val doc = docOverride ?: _uiState.value.activeDoc
         val hoop = ThreadCatalog.hoopById(doc.hoopId)
         val b = doc.bounds
-        val hasObjs = doc.objects.any { it.visible && it.cachedStitches.isNotEmpty() }
+        val hasObjs = doc.objects.any { it.visible && it.cachedStitches.isNotEmpty() } &&
+            b.width.isFinite() && b.height.isFinite() &&
+            b.centerX.isFinite() && b.centerY.isFinite()
+        val vw = if (viewportWidthPx.isFinite() && viewportWidthPx > 1f) viewportWidthPx else 800f
+        val vh = if (viewportHeightPx.isFinite() && viewportHeightPx > 1f) viewportHeightPx else 800f
+        val basePx = if (lastBasePxPerMm.isFinite() && lastBasePxPerMm > 0.01f) lastBasePxPerMm else 3.2f
         val targetW = if (hasObjs) max(b.width * 1.15f, 24f) else max(hoop.widthMm, 60f)
         val targetH = if (hasObjs) max(b.height * 1.15f, 24f) else max(hoop.heightMm, 60f)
         val fitScalePx = min(
-            (viewportWidthPx * 0.84f) / targetW,
-            (viewportHeightPx * 0.82f) / targetH
+            (vw * 0.84f) / targetW,
+            (vh * 0.82f) / targetH
         )
-        val fitZoom = (fitScalePx / lastBasePxPerMm.coerceAtLeast(1f)).coerceIn(0.05f, 20.0f)
+        val rawFitZoom = fitScalePx / basePx
+        val fitZoom = if (rawFitZoom.isFinite()) rawFitZoom.coerceIn(0.05f, 20.0f) else 1.0f
         val cx = if (!hasObjs) 0f else b.centerX
         val cy = if (!hasObjs) 0f else b.centerY
         setZoomAndPan(fitZoom, PointMm(-cx, -cy))

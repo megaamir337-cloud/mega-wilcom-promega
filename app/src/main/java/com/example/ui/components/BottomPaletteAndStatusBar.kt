@@ -46,6 +46,7 @@ import com.example.ui.WilcomUiState
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCobalt
 import com.example.ui.theme.StudioSelectGreen
+import com.example.util.LocaleNumberUtils
 import kotlin.math.roundToInt
 
 @Composable
@@ -269,10 +270,11 @@ fun BottomPaletteAndStatusBar(
                                 "Contour Sel: ${activeInner.selectedStitchCount} st"
                             }
                         } else {
+                            val insetStr = LocaleNumberUtils.formatDecimal(activeInner.insetMm, 1)
                             if (ar) {
-                                "محدد داخلي: ${activeInner.selectedStitchCount} غرزة (-${"%.1f".format(activeInner.insetMm)} مم)"
+                                "محدد داخلي: ${activeInner.selectedStitchCount} غرزة (-$insetStr مم)"
                             } else {
-                                "Inner Sel: ${activeInner.selectedStitchCount} st (-${"%.1f".format(activeInner.insetMm)} mm)"
+                                "Inner Sel: ${activeInner.selectedStitchCount} st (-$insetStr mm)"
                             }
                         }
                         Text(

@@ -61,6 +61,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -73,6 +74,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -518,6 +520,7 @@ fun EmbroideryCanvasViewport(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .clipToBounds()
                 )
             }
         }
@@ -534,6 +537,7 @@ fun EmbroideryCanvasViewport(
                     modifier = Modifier
                         .width(22.dp)
                         .fillMaxHeight()
+                        .clipToBounds()
                 )
             }
 
@@ -542,6 +546,7 @@ fun EmbroideryCanvasViewport(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .clipToBounds()
                     .background(Color(state.view.canvasFabric.colorHex))
                     .testTag("embroidery_canvas")
             ) {
@@ -1881,13 +1886,13 @@ fun EmbroideryCanvasViewport(
                                         if (inner.customInsetMm == null) {
                                             "محيط حواف الرسمة: ${inner.selectedStitchCount} غرزة"
                                         } else {
-                                            "تحديد داخلي: ${inner.selectedStitchCount} غرزة (-${"%.1f".format(inner.insetMm)} مم)"
+                                            "تحديد داخلي: ${inner.selectedStitchCount} غرزة (-${LocaleNumberUtils.formatDecimal(inner.insetMm, 1)} مم)"
                                         }
                                     } else {
                                         if (inner.customInsetMm == null) {
                                             "Edge Contour: ${inner.selectedStitchCount} st"
                                         } else {
-                                            "Auto Inner: ${inner.selectedStitchCount} st (-${"%.1f".format(inner.insetMm)} mm)"
+                                            "Auto Inner: ${inner.selectedStitchCount} st (-${LocaleNumberUtils.formatDecimal(inner.insetMm, 1)} mm)"
                                         }
                                     },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
@@ -2905,7 +2910,7 @@ private fun DrawScope.drawEmbroideryObjectCached(
                     size = Size(24f, 14f),
                     cornerRadius = CornerRadius(4f, 4f)
                 )
-                drawText(
+                drawTextSafe(
                     textMeasurer = textMeasurer,
                     text = "#$objectOrderNumber",
                     topLeft = Offset(p.x + 6f, p.y - 15f),
@@ -3166,10 +3171,13 @@ private fun DrawScope.drawTrimScissorsBadge(
     drawLine(Color(0xFF1F1600), Offset(pos.x - r, pos.y - r), Offset(pos.x + r, pos.y + r), strokeWidth = 2f)
     drawLine(Color(0xFF1F1600), Offset(pos.x - r, pos.y + r), Offset(pos.x + r, pos.y - r), strokeWidth = 2f)
 
-    if (label != null) {
+    if (label != null && size.width > 0f && size.height > 0f) {
         val measured = textMeasurer.measure(
             text = label,
-            style = TextStyle(color = Color(0xFF1F1600), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            style = TextStyle(color = Color(0xFF1F1600), fontSize = 10.sp, fontWeight = FontWeight.Bold),
+            softWrap = false,
+            maxLines = 1,
+            overflow = TextOverflow.Visible
         )
         val padH = 6f
         val padV = 3f
@@ -3177,20 +3185,24 @@ private fun DrawScope.drawTrimScissorsBadge(
         val by = pos.y - radius - measured.size.height - 8f - padV * 2f
         val bw = measured.size.width + padH * 2f
         val bh = measured.size.height + padV * 2f
-        drawRoundRect(
-            color = StudioAmber.copy(alpha = 0.96f),
-            topLeft = Offset(bx, by),
-            size = Size(bw, bh),
-            cornerRadius = CornerRadius(6f, 6f)
-        )
-        drawRoundRect(
-            color = Color(0xFF1F1600).copy(alpha = 0.65f),
-            topLeft = Offset(bx, by),
-            size = Size(bw, bh),
-            cornerRadius = CornerRadius(6f, 6f),
-            style = Stroke(width = 1.2f)
-        )
-        drawText(measured, topLeft = Offset(bx + padH, by + padV))
+        if (bx.isFinite() && by.isFinite() && bx + bw >= 0f && bx <= size.width && by + bh >= 0f && by <= size.height) {
+            clipRect {
+                drawRoundRect(
+                    color = StudioAmber.copy(alpha = 0.96f),
+                    topLeft = Offset(bx, by),
+                    size = Size(bw, bh),
+                    cornerRadius = CornerRadius(6f, 6f)
+                )
+                drawRoundRect(
+                    color = Color(0xFF1F1600).copy(alpha = 0.65f),
+                    topLeft = Offset(bx, by),
+                    size = Size(bw, bh),
+                    cornerRadius = CornerRadius(6f, 6f),
+                    style = Stroke(width = 1.2f)
+                )
+                drawText(measured, topLeft = Offset(bx + padH, by + padV))
+            }
+        }
     }
 }
 
@@ -3405,16 +3417,20 @@ private fun DrawScope.drawLeadInJumpConnector(
 
     // Distance pill label in cm & mm (positioned inside clipped segment if visible)
     val cmVal = distMm / 10f
+    val cmStr = LocaleNumberUtils.formatDecimal(cmVal, 1)
     val label = if (arabicUi) {
-        "جامب بداية %.1f سم (%d مم)".format(cmVal, distMm.roundToInt())
+        "جامب بداية $cmStr سم (${distMm.roundToInt()} مم)"
     } else {
-        "Lead Jump %.1f cm (%d mm)".format(cmVal, distMm.roundToInt())
+        "Lead Jump $cmStr cm (${distMm.roundToInt()} mm)"
     }
     val rawMidX = if (clippedLead != null) (clippedLead[0] + clippedLead[2]) * 0.5f + 8f else (pStart.x + pEnd.x) * 0.5f + 8f
     val rawMidY = if (clippedLead != null) (clippedLead[1] + clippedLead[3]) * 0.5f - 10f else (pStart.y + pEnd.y) * 0.5f - 10f
     val pillW = if (arabicUi) 136f else 128f
     val pillH = 19f
-    if (rawMidX in -160f..(size.width + 40f) && rawMidY in -40f..(size.height + 40f)) {
+    if (rawMidX.isFinite() && rawMidY.isFinite() &&
+        rawMidX in -160f..(size.width + 40f) &&
+        rawMidY in -40f..(size.height + 40f)
+    ) {
         val midX = rawMidX.coerceIn(4f, max(4f, size.width - pillW - 4f))
         val midY = rawMidY.coerceIn(4f, max(4f, size.height - pillH - 4f))
         drawRoundRect(
@@ -3423,7 +3439,7 @@ private fun DrawScope.drawLeadInJumpConnector(
             size = Size(pillW, pillH),
             cornerRadius = CornerRadius(5f, 5f)
         )
-        drawText(
+        drawTextSafe(
             textMeasurer = textMeasurer,
             text = label,
             topLeft = Offset(midX, midY - 1f),
@@ -3459,7 +3475,7 @@ private fun DrawScope.drawStartEndMarkers(
         drawPath(diamond, StudioSelectGreen, style = Stroke(width = 2.2f))
         drawLine(StudioHoopRed, Offset(p.x - 7f, p.y), Offset(p.x + 7f, p.y), strokeWidth = 2.2f)
         drawLine(StudioHoopRed, Offset(p.x, p.y - 7f), Offset(p.x, p.y + 7f), strokeWidth = 2.2f)
-        drawText(
+        drawTextSafe(
             textMeasurer = textMeasurer,
             text = if (arabicUi) "بداية=نهاية" else "S=E",
             topLeft = Offset(p.x + 10f, p.y - 16f),
@@ -3534,19 +3550,24 @@ private fun DrawScope.drawSelectionOverlayBounds(
         }
         val measured = textMeasurer.measure(
             text = label,
-            style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold),
+            softWrap = false,
+            maxLines = 1,
+            overflow = TextOverflow.Visible
         )
         val bw = measured.size.width + 14f
         val bh = measured.size.height + 8f
         val left = (tl.x + w * 0.5f - bw * 0.5f).coerceIn(6f, max(6f, size.width - bw - 6f))
         val top = (tl.y - bh - 12f).coerceIn(6f, max(6f, size.height - bh - 6f))
-        drawRoundRect(
-            color = StudioCobalt.copy(alpha = 0.94f),
-            topLeft = Offset(left, top),
-            size = Size(bw, bh),
-            cornerRadius = CornerRadius(8f, 8f)
-        )
-        drawText(measured, topLeft = Offset(left + 7f, top + 4f))
+        clipRect {
+            drawRoundRect(
+                color = StudioCobalt.copy(alpha = 0.94f),
+                topLeft = Offset(left, top),
+                size = Size(bw, bh),
+                cornerRadius = CornerRadius(8f, 8f)
+            )
+            drawText(measured, topLeft = Offset(left + 7f, top + 4f))
+        }
     }
 
     if (!showHandles) return
@@ -3814,49 +3835,60 @@ private fun DrawScope.drawAutoInnerSelectionOverlay(
 
     // شارة الإطار الخارجي + عدد الغرز والمقاس (مقيدة بنطاق الشاشة)
     if (!outerOutside) {
+        val owStr = LocaleNumberUtils.formatDecimal(outer.width, 1)
+        val ohStr = LocaleNumberUtils.formatDecimal(outer.height, 1)
         val outerBadge = if (arabicUi) {
-            "الهيكل: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} مم • ${inner.selectedStitchCount} غرزة"
+            "الهيكل: $owStr×$ohStr مم • ${inner.selectedStitchCount} غرزة"
         } else {
-            "Outer: ${"%.1f".format(outer.width)}×${"%.1f".format(outer.height)} mm • ${inner.selectedStitchCount} st"
+            "Outer: $owStr×$ohStr mm • ${inner.selectedStitchCount} st"
         }
         val outerLayout = textMeasurer.measure(
             text = outerBadge,
-            style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+            softWrap = false,
+            maxLines = 1,
+            overflow = TextOverflow.Visible
         )
         val oBadgeW = outerLayout.size.width + 12f
         val oBadgeH = outerLayout.size.height + 6f
         val oBadgeTop = (oTl.y - oBadgeH - 6f).coerceIn(4f, max(4f, size.height - oBadgeH - 4f))
         val oBadgeLeft = oTl.x.coerceIn(4f, max(4f, size.width - oBadgeW - 4f))
-        drawRoundRect(
-            color = Color(0xFF0F172A).copy(alpha = 0.90f),
-            topLeft = Offset(oBadgeLeft, oBadgeTop),
-            size = Size(oBadgeW, oBadgeH),
-            cornerRadius = CornerRadius(6f, 6f)
-        )
-        drawText(outerLayout, topLeft = Offset(oBadgeLeft + 6f, oBadgeTop + 3f))
-
-        val innerBadge = if (inner.isManualContour) {
-            if (arabicUi) "كونتور يدوي" else "Manual Contour"
-        } else if (inner.customInsetMm == null) {
-            if (arabicUi) "محيط الرسمة تلقائي (${contours.size})" else "Auto Contour (${contours.size})"
-        } else {
-            if (arabicUi) "داخلي -${"%.1f".format(inner.insetMm)} مم" else "Inner -${"%.1f".format(inner.insetMm)} mm"
-        }
-        val innerLayout = textMeasurer.measure(
-            text = innerBadge,
-            style = TextStyle(color = Color(0xFF0F172A), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        )
-        val iBadgeW = innerLayout.size.width + 12f
-        val iBadgeH = innerLayout.size.height + 6f
-        val iBadgeLeft = (oBr.x - iBadgeW).coerceIn(4f, max(4f, size.width - iBadgeW - 4f))
-        if (iBadgeLeft >= oBadgeLeft + oBadgeW + 4f) {
+        clipRect {
             drawRoundRect(
-                color = outerCyan.copy(alpha = 0.94f),
-                topLeft = Offset(iBadgeLeft, oBadgeTop),
-                size = Size(iBadgeW, iBadgeH),
+                color = Color(0xFF0F172A).copy(alpha = 0.90f),
+                topLeft = Offset(oBadgeLeft, oBadgeTop),
+                size = Size(oBadgeW, oBadgeH),
                 cornerRadius = CornerRadius(6f, 6f)
             )
-            drawText(innerLayout, topLeft = Offset(iBadgeLeft + 6f, oBadgeTop + 3f))
+            drawText(outerLayout, topLeft = Offset(oBadgeLeft + 6f, oBadgeTop + 3f))
+
+            val innerBadge = if (inner.isManualContour) {
+                if (arabicUi) "كونتور يدوي" else "Manual Contour"
+            } else if (inner.customInsetMm == null) {
+                if (arabicUi) "محيط الرسمة تلقائي (${contours.size})" else "Auto Contour (${contours.size})"
+            } else {
+                val insetStr = LocaleNumberUtils.formatDecimal(inner.insetMm, 1)
+                if (arabicUi) "داخلي -$insetStr مم" else "Inner -$insetStr mm"
+            }
+            val innerLayout = textMeasurer.measure(
+                text = innerBadge,
+                style = TextStyle(color = Color(0xFF0F172A), fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                softWrap = false,
+                maxLines = 1,
+                overflow = TextOverflow.Visible
+            )
+            val iBadgeW = innerLayout.size.width + 12f
+            val iBadgeH = innerLayout.size.height + 6f
+            val iBadgeLeft = (oBr.x - iBadgeW).coerceIn(4f, max(4f, size.width - iBadgeW - 4f))
+            if (iBadgeLeft >= oBadgeLeft + oBadgeW + 4f) {
+                drawRoundRect(
+                    color = outerCyan.copy(alpha = 0.94f),
+                    topLeft = Offset(iBadgeLeft, oBadgeTop),
+                    size = Size(iBadgeW, iBadgeH),
+                    cornerRadius = CornerRadius(6f, 6f)
+                )
+                drawText(innerLayout, topLeft = Offset(iBadgeLeft + 6f, oBadgeTop + 3f))
+            }
         }
     }
 }
@@ -4113,6 +4145,39 @@ private fun DrawScope.drawPrimitivePreview(
     }
 }
 
+private fun DrawScope.drawTextSafe(
+    textMeasurer: TextMeasurer,
+    text: String,
+    topLeft: Offset,
+    style: TextStyle,
+    clipToViewport: Boolean = true,
+    maxLines: Int = 1
+) {
+    if (!size.width.isFinite() || !size.height.isFinite() || size.width <= 0f || size.height <= 0f) return
+    if (!topLeft.x.isFinite() || !topLeft.y.isFinite() || text.isEmpty()) return
+    val measured = textMeasurer.measure(
+        text = text,
+        style = style,
+        softWrap = false,
+        maxLines = maxLines,
+        overflow = TextOverflow.Visible
+    )
+    if (topLeft.x + measured.size.width < 0f ||
+        topLeft.x > size.width ||
+        topLeft.y + measured.size.height < 0f ||
+        topLeft.y > size.height
+    ) {
+        return
+    }
+    if (clipToViewport) {
+        clipRect {
+            drawText(measured, topLeft = topLeft)
+        }
+    } else {
+        drawText(measured, topLeft = topLeft)
+    }
+}
+
 private fun DrawScope.drawMeasureOverlay(
     a: PointMm,
     b: PointMm,
@@ -4135,12 +4200,17 @@ private fun DrawScope.drawMeasureOverlay(
     val dist = hypot(b.x - a.x, b.y - a.y)
     val angle = atan2(b.y - a.y, b.x - a.x) * 180f / PI.toFloat()
     val unit = if (arabicUi) "مم" else "mm"
-    val label = "%.1f $unit (%.0f°)".format(dist, angle)
+    val distStr = LocaleNumberUtils.formatDecimal(dist, 1)
+    val angStr = LocaleNumberUtils.formatDecimal(angle, 0)
+    val label = "$distStr $unit ($angStr°)"
     val rawMidX = if (clipped != null) (clipped[0] + clipped[2]) * 0.5f else (pa.x + pb.x) * 0.5f
     val rawMidY = (if (clipped != null) (clipped[1] + clipped[3]) * 0.5f else (pa.y + pb.y) * 0.5f) - 18f
-    if (rawMidX in -80f..(size.width + 40f) && rawMidY in -40f..(size.height + 40f)) {
+    if (rawMidX.isFinite() && rawMidY.isFinite() &&
+        rawMidX in -80f..(size.width + 40f) &&
+        rawMidY in -40f..(size.height + 40f)
+    ) {
         val mid = Offset(rawMidX.coerceIn(4f, max(4f, size.width - 110f)), rawMidY.coerceIn(4f, max(4f, size.height - 24f)))
-        drawText(
+        drawTextSafe(
             textMeasurer = textMeasurer,
             text = label,
             topLeft = mid,
@@ -4160,9 +4230,10 @@ private fun TopRulerBar(
 ) {
     val bg = MaterialTheme.colorScheme.surface
     val tickColor = MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(modifier = modifier.background(bg)) {
-        if (!pxPerMm.isFinite() || pxPerMm <= 0.01f || size.width <= 1f || size.height <= 1f) return@Canvas
+    Canvas(modifier = modifier.clipToBounds().background(bg)) {
+        if (!pxPerMm.isFinite() || pxPerMm <= 0.01f || !panXMm.isFinite() || size.width <= 1f || size.height <= 1f) return@Canvas
         val cx = size.width * 0.5f + panXMm * pxPerMm
+        if (!cx.isFinite()) return@Canvas
         var labelStep = when {
             pxPerMm < 0.25f -> 200
             pxPerMm < 0.5f -> 100
@@ -4183,12 +4254,12 @@ private fun TopRulerBar(
         var mm = minMm
         while (mm <= maxMm && count < 85) {
             val x = cx + mm * pxPerMm
-            if (x in 0f..size.width) {
+            if (x.isFinite() && x in 0f..size.width) {
                 val isMajor = mm % labelStep == 0 || mm == 0
                 val tickH = if (isMajor) 10f else 5f
                 drawLine(tickColor.copy(alpha = 0.7f), Offset(x, size.height - tickH), Offset(x, size.height), strokeWidth = 1f)
-                if (isMajor) {
-                    drawText(
+                if (isMajor && x <= size.width - 2f) {
+                    drawTextSafe(
                         textMeasurer = textMeasurer,
                         text = "$mm",
                         topLeft = Offset(x + 2f, 2f),
@@ -4199,9 +4270,11 @@ private fun TopRulerBar(
             mm += tickStep
             count++
         }
-        val curX = cx + cursorXMm * pxPerMm
-        if (curX in 0f..size.width) {
-            drawLine(StudioCobalt, Offset(curX, 0f), Offset(curX, size.height), strokeWidth = 1.5f)
+        if (cursorXMm.isFinite()) {
+            val curX = cx + cursorXMm * pxPerMm
+            if (curX.isFinite() && curX in 0f..size.width) {
+                drawLine(StudioCobalt, Offset(curX, 0f), Offset(curX, size.height), strokeWidth = 1.5f)
+            }
         }
     }
 }
@@ -4217,9 +4290,10 @@ private fun LeftRulerBar(
 ) {
     val bg = MaterialTheme.colorScheme.surface
     val tickColor = MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(modifier = modifier.background(bg)) {
-        if (!pxPerMm.isFinite() || pxPerMm <= 0.01f || size.width <= 1f || size.height <= 1f) return@Canvas
+    Canvas(modifier = modifier.clipToBounds().background(bg)) {
+        if (!pxPerMm.isFinite() || pxPerMm <= 0.01f || !panYMm.isFinite() || size.width <= 1f || size.height <= 1f) return@Canvas
         val cy = size.height * 0.5f + panYMm * pxPerMm
+        if (!cy.isFinite()) return@Canvas
         var labelStep = when {
             pxPerMm < 0.25f -> 200
             pxPerMm < 0.5f -> 100
@@ -4240,12 +4314,12 @@ private fun LeftRulerBar(
         var mm = minMm
         while (mm <= maxMm && count < 85) {
             val y = cy + mm * pxPerMm
-            if (y in 0f..size.height) {
+            if (y.isFinite() && y in 0f..size.height) {
                 val isMajor = mm % labelStep == 0 || mm == 0
                 val tickW = if (isMajor) 10f else 5f
                 drawLine(tickColor.copy(alpha = 0.7f), Offset(size.width - tickW, y), Offset(size.width, y), strokeWidth = 1f)
-                if (isMajor) {
-                    drawText(
+                if (isMajor && y <= size.height - 2f) {
+                    drawTextSafe(
                         textMeasurer = textMeasurer,
                         text = "$mm",
                         topLeft = Offset(2f, y + 1f),
@@ -4256,9 +4330,11 @@ private fun LeftRulerBar(
             mm += tickStep
             count++
         }
-        val curY = cy + cursorYMm * pxPerMm
-        if (curY in 0f..size.height) {
-            drawLine(StudioCobalt, Offset(0f, curY), Offset(size.width, curY), strokeWidth = 1.5f)
+        if (cursorYMm.isFinite()) {
+            val curY = cy + cursorYMm * pxPerMm
+            if (curY.isFinite() && curY in 0f..size.height) {
+                drawLine(StudioCobalt, Offset(0f, curY), Offset(size.width, curY), strokeWidth = 1.5f)
+            }
         }
     }
 }

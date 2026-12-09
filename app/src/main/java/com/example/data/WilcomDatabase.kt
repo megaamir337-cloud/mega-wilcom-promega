@@ -19,7 +19,7 @@ abstract class WilcomDatabase : RoomDatabase() {
                     context.applicationContext,
                     WilcomDatabase::class.java,
                     "wilcom_studio.db"
-                ).build().also { instance = it }
+                ).fallbackToDestructiveMigration(true).build().also { instance = it }
             }
         }
     }
